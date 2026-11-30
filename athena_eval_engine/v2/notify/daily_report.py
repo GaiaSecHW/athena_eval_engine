@@ -265,6 +265,51 @@ _LOW_CONFIRM_RATE = 0.2
 _HIGH_FPR_RATE = 0.7
 
 
+def _fix_rate_snapshot(as_of: datetime | None = None) -> dict:
+    """问题单修复率快照（锚点 as_of）：累计已关闭 / 问题单总量。
+
+    上期对比锚点=上次发送时间（与误报率/确认率同一口径）：
+    - 已关闭按 COALESCE(closed_at, updated_at) <= 锚点 取当时已关闭数
+      （closed_at 历史为 NULL 时用 updated_at 兜底，近似；
+      关闭后重开的 closed_at 已清空，按未关闭计）；
+    - 未关闭按当前非关闭态 + created_at <= 锚点（当时已存在）；
+    - 总量=已关闭+未关闭（not_issue 不进任何一侧，与未关闭口径一致）。
+    """
+    def _do(cur):
+        try:
+            if as_of is None:
+                cur.execute(
+                    "SELECT COUNT(*) FROM dts_issue "
+                    "WHERE status IN "
+                    "('passed','no_regression','unattributable')")
+                closed = int(cur.fetchone()[0] or 0)
+                cur.execute(
+                    "SELECT COUNT(*) FROM dts_issue WHERE status NOT IN "
+                    "('passed','not_issue','unattributable','no_regression')")
+                open_n = int(cur.fetchone()[0] or 0)
+            else:
+                cur.execute(
+                    "SELECT COUNT(*) FROM dts_issue "
+                    "WHERE status IN "
+                    "('passed','no_regression','unattributable') "
+                    "AND COALESCE(closed_at, updated_at) <= %s",
+                    (as_of,))
+                closed = int(cur.fetchone()[0] or 0)
+                cur.execute(
+                    "SELECT COUNT(*) FROM dts_issue WHERE status NOT IN "
+                    "('passed','not_issue','unattributable','no_regression') "
+                    "AND created_at <= %s",
+                    (as_of,))
+                open_n = int(cur.fetchone()[0] or 0)
+        except Exception as e:
+            log("REPORT", f"修复率快照统计失败: {e}")
+            return {"closed": 0, "open": 0, "total": 0, "rate": None}
+        total = closed + open_n
+        return {"closed": closed, "open": open_n, "total": total,
+                "rate": (closed / total) if total > 0 else None}
+    return _db_query(_do)
+
+
 def _render_confirmation_section(as_of: datetime | None = None) -> list[str]:
     """近30天结束任务的人工确认率区块（x 报必含内容）。
 
@@ -521,6 +566,19 @@ def render_leader_text(period_label: str, since: datetime, until: datetime,
     else:
         line += "，未关闭存量持平"
     lines.append(line)
+    # 问题修复率（累计口径：收敛进度）+ 上期对比（锚点=上次发送时间，
+    # 与误报率/确认率同一时点快照口径）。恒定输出，无数据显示暂无数据
+    fix_cur = _fix_rate_snapshot()
+    fix_prev = (_fix_rate_snapshot(as_of=prev_as_of)
+                if prev_as_of else {})
+    if fix_cur.get("rate") is not None:
+        lines.append(
+            f"📈 问题修复率："
+            f"{_span(_pct(fix_cur['rate']), color='#16a34a', bold=True)}"
+            f"{_pct_diff(fix_cur['rate'], fix_prev.get('rate'))}"
+            f"（已关闭 {fix_cur['closed']} / 问题单 {fix_cur['total']}）")
+    else:
+        lines.append("📈 问题修复率：暂无数据")
     # 历史累计已关闭（不分窗口）：无法归因同样是关闭的一种状态
     cum = st.get("closed_cum_by_status") or {}
     cum_total = sum(int(n or 0) for n in cum.values())
