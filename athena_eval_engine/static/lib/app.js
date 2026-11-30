@@ -228,6 +228,82 @@ function showAlert(opts){
   return ov;
 }
 
+// 多选下拉（部门树形筛选用）：按钮 + 悬浮复选面板，点外部自动收起。
+// opts: {mount: 容器 id, items: [{value,label}], selected: 选中值数组（引用，原地更新）,
+//        placeholder: 未选提示, maxLabel: 单选时按钮文案截断长度, onChange: 选中集变化回调}
+// 每次勾选即时回调（列表过滤即时生效），面板保持展开可连续勾选。
+function createMultiSelect(o){
+  var mount=$(o.mount);if(!mount)return;
+  var selected=o.selected||[];
+  // 全局唯一的外部点击收起（多个组件共存只挂一个 document 监听）
+  if(!window._msOutside){
+    window._msOutside=function(e){
+      document.querySelectorAll(".ms-panel.open").forEach(function(p){
+        if(!p.parentNode.contains(e.target)){
+          p.classList.remove("open");p.style.display="none";
+        }
+      });
+    };
+    document.addEventListener("click",window._msOutside);
+  }
+  function btnLabel(){
+    if(!selected.length)return o.placeholder||"全部";
+    if(selected.length===1){
+      var it=(o.items||[]).filter(function(x){return String(x.value)===String(selected[0]);})[0];
+      var s=it?it.label:String(selected[0]);
+      var n=o.maxLabel||12;
+      return s.length>n?s.slice(0,n)+"…":s;
+    }
+    return "已选 "+selected.length+" 项";
+  }
+  var opts=(o.items||[]).map(function(x){
+    var on=selected.some(function(v){return String(v)===String(x.value);});
+    return '<label style="display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;font-size:13px;cursor:pointer;white-space:nowrap">'
+      +'<input type="checkbox" data-msv="'+esc(String(x.value))+'"'+(on?' checked':'')+'>'
+      +'<span style="overflow:hidden;text-overflow:ellipsis">'+esc(x.label)+'</span></label>';
+  }).join("");
+  mount.innerHTML='<div style="position:relative;display:inline-block">'
+    +'<button type="button" class="ms-btn" style="display:flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--panel);color:var(--txt);font-size:13px;cursor:pointer;max-width:260px">'
+    +'<span class="ms-btn-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(btnLabel())+'</span>'
+    +'<span style="color:var(--sub);font-size:10px">▾</span></button>'
+    +'<div class="ms-panel" style="display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:60;padding:8px;border:1px solid var(--bd);border-radius:10px;background:var(--panel);box-shadow:0 8px 24px rgba(0,0,0,.18)">'
+    +'<div class="ms-list" style="max-height:320px;overflow-y:auto;min-width:200px">'+opts+'</div>'
+    +'<div style="display:flex;align-items:center;gap:8px;margin-top:6px;padding-top:6px;border-top:1px solid var(--bd)">'
+    +'<button type="button" class="btn g ms-clear" style="font-size:12px;padding:3px 10px">清空</button>'
+    +'<span class="ms-count" style="font-size:12px;color:var(--sub)">已选 '+selected.length+' 项</span></div>'
+    +'</div></div>';
+  var btn=mount.querySelector(".ms-btn");
+  var panel=mount.querySelector(".ms-panel");
+  var list=mount.querySelector(".ms-list");
+  function toggle(){
+    var open=panel.classList.toggle("open");
+    panel.style.display=open?"block":"none";
+  }
+  btn.onclick=toggle;
+  function updateLabels(){
+    var l=mount.querySelector(".ms-btn-label");if(l)l.textContent=btnLabel();
+    var c=mount.querySelector(".ms-count");if(c)c.textContent="已选 "+selected.length+" 项";
+  }
+  list.onclick=function(e){
+    var t=e.target;
+    if(!t||t.type!=="checkbox")return;
+    var v=t.getAttribute("data-msv");
+    var i=-1;
+    for(var j=0;j<selected.length;j++){if(String(selected[j])===v){i=j;break;}}
+    if(t.checked&&i<0)selected.push(v);
+    if(!t.checked&&i>=0)selected.splice(i,1);
+    updateLabels();
+    if(o.onChange)o.onChange(selected.slice());
+  };
+  mount.querySelector(".ms-clear").onclick=function(){
+    if(!selected.length)return;
+    selected.length=0;
+    list.querySelectorAll("input[type=checkbox]").forEach(function(c){c.checked=false;});
+    updateLabels();
+    if(o.onChange)o.onChange(selected.slice());
+  };
+}
+
 // 页面加载时恢复保存的主题
 (function(){
   var saved=localStorage.getItem("eval-theme");

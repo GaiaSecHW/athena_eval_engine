@@ -61,23 +61,27 @@ renderNav('/report');
 const PAGE_SIZE=20;
 let _data=null;
 let curPage=1;
-let _dept="";        // 部门筛选（选父部门含全部子部门，后端展开子树）
+let _deptIds=[];     // 部门多选筛选（选父部门含全部子部门，后端展开子树）
 let _depts=null;     // 部门树扁平列表缓存
 
-// 部门树下拉：扁平列表按 path 排序，用全角空格按 depth 缩进成树形
+// 部门多选下拉（组件在 app.js createMultiSelect）：扁平列表按 path 排序，
+// 全角空格按 depth 缩进成树形；每次勾选即时过滤（面板保持展开可连续勾选）
 async function loadDepts(){
   try{
     if(!_depts){var d=await jget("/api/v1/org/departments");_depts=d.departments||[];}
-    var sel=$("f-dept");if(!sel)return;
-    var opts='<option value="">全部部门</option>'+_depts.map(function(dp){
-      var pad=new Array((dp.depth||0)+1).join("\u3000");
-      return '<option value="'+dp.id+'">'+esc(pad+dp.name)+'</option>';
-    }).join("");
-    sel.innerHTML=opts;
-    sel.value=_dept||"";
+    if(!$("f-dept"))return;
+    createMultiSelect({
+      mount:"f-dept",
+      items:_depts.map(function(dp){
+        var pad=new Array((dp.depth||0)+1).join("\u3000");
+        return {value:dp.id,label:pad+dp.name};
+      }),
+      selected:_deptIds,
+      placeholder:"全部部门",
+      onChange:function(){load(1);}
+    });
   }catch(e){}
 }
-function setDept(v){_dept=v;load(1);}
 
 // 格式化采集时间：MySQL UTC → 北京时间，年月日时分
 function fmtUpdated(t){
@@ -147,9 +151,7 @@ function renderReport(){
       <input id="f-proj" placeholder="按项目名过滤…" style="max-width:200px">
       <input id="f-task" placeholder="按任务名过滤…" style="max-width:200px">
       <select id="f-agent" style="width:auto;max-width:140px"><option value="">全部 Agent</option></select>
-      <select id="f-dept" onchange="setDept(this.value)" style="width:auto;max-width:220px">
-        <option value="">全部部门</option>
-      </select>
+      <span id="f-dept"></span>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--sub);white-space:nowrap"><input type="checkbox" id="f-vuln">漏洞总数&gt;0</label>
       <span style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--sub);white-space:nowrap">结束时间
         <input type="date" id="f-fin-from" style="padding:5px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--panel);color:var(--txt);font-family:monospace">
@@ -226,13 +228,12 @@ async function load(page){
   const pj=($("f-proj")||{}).value?$("f-proj").value.trim():"";
   const tk=($("f-task")||{}).value?$("f-task").value.trim():"";
   const ag=($("f-agent")||{}).value||"";
-  const dp=($("f-dept")||{}).value||"";
   const sortVal=($("f-sort")||{}).value||"started_at_desc";
   const params=new URLSearchParams({page:curPage,page_size:PAGE_SIZE,alive:"0"});
   if(pj)params.set("project_keyword",pj);
   if(tk)params.set("task_keyword",tk);
   if(ag)params.set("agent",ag);
-  if(dp)params.set("department_id",dp);
+  if(_deptIds.length)params.set("department_id",_deptIds.join(","));
   var fv=$("f-vuln");
   if(fv&&fv.checked)params.set("vuln_nonzero","1");
   var ff=($("f-fin-from")||{}).value||"";

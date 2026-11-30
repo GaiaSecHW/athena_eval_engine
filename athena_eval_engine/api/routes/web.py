@@ -334,7 +334,7 @@ async def list_evaluations(page: int = 1, page_size: int = 20,
                            eval_mode: str = "",
                            keyword: str = "",
                            annotation_changed: bool = False,
-                           department_id: int | None = None):
+                           department_id: str = ""):
     """列表（后端筛选+分页，不拉全量到前端）。
 
     - status_filter=RUNNING → 非终态（SQL NOT IN）
@@ -342,15 +342,22 @@ async def list_evaluations(page: int = 1, page_size: int = 20,
     - eval_mode=dev/runtime → JSON_EXTRACT manifest（SQL 级）
     - keyword → evaluation_name LIKE
     - annotation_changed=true → 评测后人工标注已变化（SQL EXISTS）
-    - department_id → 按部门过滤（含全部子部门；树形筛选）
+    - department_id → 按部门过滤（含全部子部门；树形筛选）。
+      支持逗号分隔多选（如 "12,34"）——多选筛选用，单值行为不变
     """
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
     offset = (page - 1) * page_size
     department_ids = None
-    if department_id:
-        from ...v2.persistence.org_repo import subtree_ids
-        department_ids = await asyncio.to_thread(subtree_ids, department_id)
+    if department_id.strip():
+        raw = [x.strip() for x in department_id.split(",") if x.strip()]
+        try:
+            ids = [int(x) for x in raw]
+        except ValueError:
+            ids = []
+        if ids:
+            from ...v2.persistence.org_repo import subtree_ids_multi
+            department_ids = await asyncio.to_thread(subtree_ids_multi, ids)
     return await asyncio.to_thread(
         _list_evaluations_sync, page, page_size, offset, alive,
         status_filter=status_filter.strip(),

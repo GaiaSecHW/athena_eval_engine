@@ -47,3 +47,18 @@ def subtree_ids(department_id: int) -> list[int]:
         return _db_query(_do) or [department_id]
     except Exception:
         return [department_id]
+
+
+def subtree_ids_multi(department_ids: list[int]) -> list[int]:
+    """多个部门各自子树 id 的并集（保序去重；部门多选筛选用）。
+
+    选父部门仍含全部子部门——每个选中部门独立展开子树后取并集。
+    """
+    out: list[int] = []
+    seen: set[int] = set()
+    for did in department_ids:
+        for x in subtree_ids(did):
+            if x not in seen:
+                seen.add(x)
+                out.append(x)
+    return out

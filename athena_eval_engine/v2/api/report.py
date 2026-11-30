@@ -70,7 +70,7 @@ def summary(project_id: str | None = None, task_id: str | None = None,
             vuln_nonzero: bool = False,
             finished_from: str | None = None,
             finished_to: str | None = None,
-            department_id: int | None = None,
+            department_id: str | None = None,
             sort_by: str = "created_at", sort_dir: str = "desc",
             page: int = 1, page_size: int = 20, alive: bool = True):
     """从数据库读取项目/任务漏洞统计汇总（定时采集写入）。
@@ -84,7 +84,8 @@ def summary(project_id: str | None = None, task_id: str | None = None,
     - vuln_nonzero: 只列出漏洞总数 > 0 的记录
     - finished_from / finished_to: 任务结束时间范围
       （YYYY-MM-DD 扩成全天边界；KPI 聚合同过滤口径）
-    - department_id: 按部门过滤（含全部子部门；子树 id 集合在 SQL 层展开）
+    - department_id: 按部门过滤（含全部子部门；子树 id 集合在 SQL 层展开）。
+      支持逗号分隔多选（如 "12,34"）——多选筛选用，单值行为不变
     - page: 页码（默认 1）
     - page_size: 每页条数（默认 20，上限 200）
 
@@ -108,12 +109,18 @@ def summary(project_id: str | None = None, task_id: str | None = None,
     where = []
     params: list = []
     if department_id:
-        # 部门筛选（含全部子部门）：子树 id 集合在 SQL 层过滤
-        from ..persistence.org_repo import subtree_ids
-        _dept_ids = subtree_ids(int(department_id))
-        _ph = ",".join(["%s"] * len(_dept_ids))
-        where.append(f"department_id IN ({_ph})")
-        params.extend(_dept_ids)
+        # 部门筛选（含全部子部门，支持逗号分隔多选）：子树 id 集合在 SQL 层过滤
+        raw = [x.strip() for x in str(department_id).split(",") if x.strip()]
+        try:
+            ids = [int(x) for x in raw]
+        except ValueError:
+            ids = []
+        if ids:
+            from ..persistence.org_repo import subtree_ids_multi
+            _dept_ids = subtree_ids_multi(ids)
+            _ph = ",".join(["%s"] * len(_dept_ids))
+            where.append(f"department_id IN ({_ph})")
+            params.extend(_dept_ids)
 
     def _do(cur):
         cur.execute("SELECT MAX(updated_at) FROM project_task_summary")
