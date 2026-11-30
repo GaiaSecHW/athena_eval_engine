@@ -97,7 +97,8 @@ def summary(project_id: str | None = None, task_id: str | None = None,
             "page": int, "page_size": int,
             "items": [
                 {project_id, task_id, project_name, task_name, project_owner,
-                 task_type, agent_type, task_created_at, task_updated_at,
+                 task_created_by, task_type, agent_type,
+                 task_created_at, task_updated_at,
                  task_started_at, task_finished_at, project_last_finished_at,
                  source_exists,
                  vuln_total, unconfirmed_count, confirmed_vulnerable,
@@ -161,7 +162,7 @@ def summary(project_id: str | None = None, task_id: str | None = None,
             "SELECT s.project_id, s.task_id, s.project_name, s.department_name, "
             "(SELECT od.path FROM org_department od "
             " WHERE od.id = s.department_id) AS department_path, "
-            "s.task_name, s.project_owner, "
+            "s.task_name, s.project_owner, s.task_created_by, "
             "s.task_type, s.agent_type, s.task_created_at, s.task_updated_at, "
             "s.task_started_at, s.task_finished_at, "
             "s.vuln_total, s.unconfirmed_count, s.confirmed_vulnerable, "
@@ -195,6 +196,7 @@ def summary(project_id: str | None = None, task_id: str | None = None,
         cur.execute(sql, tuple(params) + (page_size, (page - 1) * page_size))
         cols = ["project_id", "task_id", "project_name", "department_name",
                 "department_path", "task_name", "project_owner",
+                "task_created_by",
                 "task_type", "agent_type", "task_created_at", "task_updated_at",
                 "task_started_at", "task_finished_at",
                 "vuln_total", "unconfirmed_count", "confirmed_vulnerable",

@@ -136,16 +136,18 @@ def sync_all() -> dict:
                     "INSERT INTO project_task_summary "
                     "(project_id, task_id, project_name, department_name, "
                     " department_id, task_name, project_owner, "
+                    " task_created_by, "
                     " task_type, agent_type, task_created_at, task_updated_at, "
                     " task_started_at, task_finished_at,"
                     " vuln_total, unconfirmed_count, confirmed_vulnerable, "
                     " confirmed_not_vulnerable, confirmed_fp, "
                     " updated_at) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(3))",
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(3))",
                     (r["project_id"], r["task_id"], r["project_name"],
                      r.get("department_name", ""), r.get("department_id"),
                      r["task_name"],
-                     r["project_owner"], r.get("task_type", ""), r.get("agent_type", ""),
+                     r["project_owner"], r.get("task_created_by", ""),
+                     r.get("task_type", ""), r.get("agent_type", ""),
                      r.get("task_created_at", ""), r.get("task_updated_at", ""),
                      r.get("task_started_at", ""), r.get("task_finished_at", ""),
                      r["vuln_total"], r["unconfirmed_count"],
@@ -238,6 +240,8 @@ def sync_all() -> dict:
                 "department_id": proj_dept_id_map.get(pid),
                 "task_name": item.get("name") or "",
                 "project_owner": proj_owner_map.get(pid, ""),
+                # 任务创建人（平台任务 created_by；与 project_owner 项目创建人不同）
+                "task_created_by": item.get("created_by") or "",
                 "task_type": task_type,
                 "agent_type": _task_type_to_agent(task_type),
                 "task_created_at": item.get("created_at") or "",

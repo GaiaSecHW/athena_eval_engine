@@ -132,6 +132,7 @@ def get_tasks(project_id: str | None = None, page_size: int = 200, status_filter
                          "name": t.get("name"), "status": t.get("display_status") or t.get("status"),
                          "task_type": t.get("task_type"),  # 工具（内置枚举或工具注册中心 id）
                          "test_target": test_target,  # 测试对象（inputs 汇总）
+                         "created_by": t.get("created_by") or "",  # 任务创建人（工号）
                          "created_at": t.get("created_at"),
                          "updated_at": t.get("updated_at"),
                          "started_at": t.get("started_at"),

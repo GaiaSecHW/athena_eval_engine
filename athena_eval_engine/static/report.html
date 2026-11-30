@@ -150,7 +150,7 @@ function renderReport(){
     <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap">
       <input id="f-proj" placeholder="按项目名过滤…" style="max-width:200px">
       <input id="f-task" placeholder="按任务名过滤…" style="max-width:200px">
-      <input id="f-owner" placeholder="按负责人过滤…" style="max-width:160px">
+      <input id="f-owner" placeholder="按项目负责人过滤…" style="max-width:170px">
       <select id="f-agent" style="width:auto;max-width:140px"><option value="">全部 Agent</option></select>
       <span id="f-dept"></span>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--sub);white-space:nowrap"><input type="checkbox" id="f-vuln">漏洞总数&gt;0</label>
@@ -175,7 +175,7 @@ function renderReport(){
     <div class="card">
       <table>
         <thead><tr>
-          <th>项目</th><th>任务</th><th>Agent</th><th>评测状态</th><th>失败信息</th><th>负责人</th>
+          <th>项目</th><th>任务</th><th>Agent</th><th>评测状态</th><th>失败信息</th><th>项目负责人</th><th>任务创建人</th>
           <th class="num">漏洞总数</th><th class="num">未确认</th>
           <th class="num">确认漏洞</th><th class="num">确认误报</th><th class="num">确认非误报</th>
           <th class="num">误报率</th>
@@ -336,6 +336,7 @@ function render(d){
     <td>${ev}</td>
     <td>${sfHtml||'<span style="color:var(--sub)">-</span>'}</td>
     <td>${i.project_owner||"-"}</td>
+    <td>${i.task_created_by||"-"}</td>
     <td class="num">${i.vuln_total||0}</td>
     <td class="num" style="color:${unconf>0?'var(--amber)':'inherit'}">${unconf}</td>
     <td class="num" style="color:var(--green)">${i.confirmed_vulnerable||0}</td>

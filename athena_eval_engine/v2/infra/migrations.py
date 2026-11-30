@@ -837,6 +837,16 @@ MIGRATIONS = [
             "ADD COLUMN department_id INT NULL AFTER department_name",
         ],
     },
+    {
+        "id": "058_project_task_summary_task_created_by",
+        "desc": "project_task_summary 增加 task_created_by（平台任务创建人；"
+                "project_owner 是项目创建人，两者不同）",
+        "sql": [
+            "ALTER TABLE project_task_summary "
+            "ADD COLUMN task_created_by VARCHAR(128) NOT NULL DEFAULT '' "
+            "AFTER project_owner",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过
