@@ -73,8 +73,8 @@ async function loadDepts(){
     createMultiSelect({
       mount:"f-dept",
       items:_depts.map(function(dp){
-        var pad=new Array((dp.depth||0)+1).join("\u3000");
-        return {value:dp.id,label:pad+dp.name};
+        return {value:dp.id,label:dp.name,
+                parent_id:dp.parent_id,depth:dp.depth||0};
       }),
       selected:_deptIds,
       placeholder:"全部部门",

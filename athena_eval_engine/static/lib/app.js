@@ -229,23 +229,63 @@ function showAlert(opts){
 }
 
 // 多选下拉（部门树形筛选用）：按钮 + 悬浮复选面板，点外部自动收起。
-// opts: {mount: 容器 id, items: [{value,label}], selected: 选中值数组（引用，原地更新）,
+// opts: {mount: 容器 id, items: [{value,label,depth,parent_id}], selected: 选中值数组（引用，原地更新）,
 //        placeholder: 未选提示, maxLabel: 单选时按钮文案截断长度, onChange: 选中集变化回调}
+// 层级表达：按 depth 缩进 + 父节点📁/叶子📄 图标 + 父级加粗 + 子级灰字。
 // 每次勾选即时回调（列表过滤即时生效），面板保持展开可连续勾选。
+function _msInjectStyle(){
+  if(document.getElementById("ms-style"))return;
+  var st=document.createElement("style");st.id="ms-style";
+  st.textContent=[
+    ".ms-wrap{position:relative;display:inline-block}",
+    ".ms-btn{display:flex;align-items:center;gap:6px;padding:7px 12px;border:1px solid var(--bd);",
+    "border-radius:8px;background:var(--panel);color:var(--txt);font-size:13px;cursor:pointer;max-width:280px}",
+    ".ms-btn:hover,.ms-btn.open{border-color:var(--acc)}",
+    ".ms-panel{padding:10px;border:1px solid var(--bd);border-radius:12px;background:var(--panel);",
+    "box-shadow:0 12px 32px rgba(0,0,0,.28)}",
+    ".ms-list{max-height:340px;overflow:auto;min-width:260px;max-width:560px;",
+    "scrollbar-width:thin;scrollbar-color:rgba(128,128,128,.45) transparent}",
+    ".ms-list::-webkit-scrollbar{width:9px;height:9px}",
+    ".ms-list::-webkit-scrollbar-thumb{background:rgba(128,128,128,.45);border-radius:5px}",
+    ".ms-list::-webkit-scrollbar-thumb:hover{background:rgba(128,128,128,.7)}",
+    ".ms-list::-webkit-scrollbar-track{background:transparent}",
+    ".ms-row{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:7px;",
+    "font-size:13px;cursor:pointer;white-space:nowrap}",
+    ".ms-row:hover{background:var(--p2)}",
+    ".ms-row input[type=checkbox]{accent-color:var(--acc);width:14px;height:14px;flex:none;cursor:pointer}",
+    ".ms-row-parent{font-weight:600}",
+    ".ms-row-child{color:var(--sub)}",
+    ".ms-icon{flex:none;width:16px;text-align:center;opacity:.85}",
+    ".ms-name{white-space:nowrap}",
+    ".ms-foot{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--bd)}",
+    ".ms-count{font-size:12px;color:var(--sub);margin-left:auto}",
+    ".ms-tip{font-size:12px;color:var(--sub);padding:0 8px 2px}"
+  ].join("");
+  document.head.appendChild(st);
+}
+
 function createMultiSelect(o){
   var mount=$(o.mount);if(!mount)return;
   var selected=o.selected||[];
+  _msInjectStyle();
   // 全局唯一的外部点击收起（多个组件共存只挂一个 document 监听）
   if(!window._msOutside){
     window._msOutside=function(e){
       document.querySelectorAll(".ms-panel.open").forEach(function(p){
         if(!p.parentNode.contains(e.target)){
           p.classList.remove("open");p.style.display="none";
+          var b=p.parentNode.querySelector(".ms-btn");
+          if(b)b.classList.remove("open");
         }
       });
     };
     document.addEventListener("click",window._msOutside);
   }
+  // 父节点判定：该 value 是否在别的条目的 parent_id 中出现
+  var hasChild={};
+  (o.items||[]).forEach(function(x){
+    if(x.parent_id!=null&&x.parent_id!=="")hasChild[String(x.parent_id)]=true;
+  });
   function btnLabel(){
     if(!selected.length)return o.placeholder||"全部";
     if(selected.length===1){
@@ -254,23 +294,27 @@ function createMultiSelect(o){
       var n=o.maxLabel||12;
       return s.length>n?s.slice(0,n)+"…":s;
     }
-    return "已选 "+selected.length+" 项";
+    return "部门："+selected.length+" 项";
   }
   var opts=(o.items||[]).map(function(x){
     var on=selected.some(function(v){return String(v)===String(x.value);});
-    return '<label style="display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;font-size:13px;cursor:pointer;white-space:nowrap">'
+    var depth=Math.max(0,Number(x.depth)||0);
+    var pad=6+depth*12;
+    return '<label class="ms-row '+(depth===0?"ms-row-parent":"ms-row-child")+'" style="padding-left:'+pad+'px">'
       +'<input type="checkbox" data-msv="'+esc(String(x.value))+'"'+(on?' checked':'')+'>'
-      +'<span style="overflow:hidden;text-overflow:ellipsis">'+esc(x.label)+'</span></label>';
+      +'<span class="ms-icon">'+(hasChild[String(x.value)]?"📁":"📄")+'</span>'
+      +'<span class="ms-name" title="'+esc(x.label)+'">'+esc(x.label)+'</span></label>';
   }).join("");
-  mount.innerHTML='<div style="position:relative;display:inline-block">'
-    +'<button type="button" class="ms-btn" style="display:flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--panel);color:var(--txt);font-size:13px;cursor:pointer;max-width:260px">'
+  mount.innerHTML='<div class="ms-wrap">'
+    +'<button type="button" class="ms-btn">'
     +'<span class="ms-btn-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(btnLabel())+'</span>'
     +'<span style="color:var(--sub);font-size:10px">▾</span></button>'
-    +'<div class="ms-panel" style="display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:60;padding:8px;border:1px solid var(--bd);border-radius:10px;background:var(--panel);box-shadow:0 8px 24px rgba(0,0,0,.18)">'
-    +'<div class="ms-list" style="max-height:320px;overflow-y:auto;min-width:200px">'+opts+'</div>'
-    +'<div style="display:flex;align-items:center;gap:8px;margin-top:6px;padding-top:6px;border-top:1px solid var(--bd)">'
+    +'<div class="ms-panel" style="display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:60">'
+    +'<div class="ms-tip">选父部门包含其全部子部门</div>'
+    +'<div class="ms-list">'+opts+'</div>'
+    +'<div class="ms-foot">'
     +'<button type="button" class="btn g ms-clear" style="font-size:12px;padding:3px 10px">清空</button>'
-    +'<span class="ms-count" style="font-size:12px;color:var(--sub)">已选 '+selected.length+' 项</span></div>'
+    +'<span class="ms-count">已选 '+selected.length+' 项</span></div>'
     +'</div></div>';
   var btn=mount.querySelector(".ms-btn");
   var panel=mount.querySelector(".ms-panel");
@@ -278,6 +322,7 @@ function createMultiSelect(o){
   function toggle(){
     var open=panel.classList.toggle("open");
     panel.style.display=open?"block":"none";
+    btn.classList.toggle("open",open);
   }
   btn.onclick=toggle;
   function updateLabels(){
