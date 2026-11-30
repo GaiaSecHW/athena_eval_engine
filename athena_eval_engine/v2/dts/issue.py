@@ -408,6 +408,63 @@ def cleanup_stale_dts_issues(
     return result
 
 
+def invalidate_stale_dts_issues(evaluation_id: str,
+                                case_outcomes: dict[str, str]) -> int:
+    """标注翻转后旧单失效：case 已变 TP/TN 或移出基线 → 标记 invalid + 原因。
+
+    与 ``cleanup_stale_dts_issues``（按规则不再建单的旧行备份后删除）互补：
+    本函数**保留旧行**（可追溯），只标记失效并退出未关闭口径。
+
+    - 仍是 FP/FN 的 case：由 UPSERT 更新类型/分析，不在此失效；
+    - TP / TN / 移出基线（无 outcome）：旧单失效。
+
+    返回失效条数。
+    """
+    from ..persistence.dts_repo import list_dts_issues
+
+    rows, _total = list_dts_issues(evaluation_id=evaluation_id, limit=100000)
+    updates: list[tuple[str, str]] = []
+    for r in rows:
+        cid = str(r.get("case_id") or "")
+        status = str(r.get("status") or "")
+        if not cid or status == "invalid":
+            continue
+        outcome = str(case_outcomes.get(cid) or "").upper()
+        if outcome in ("FP", "FN"):
+            # 仍是问题：由 UPSERT 更新（若生成新单）；不失效
+            continue
+        old_type = str(r.get("case_type") or "")
+        old_label = ("误报" if old_type == "FP"
+                     else ("漏报" if old_type == "FN" else "问题"))
+        if outcome == "TP":
+            reason = (f"标注翻转：该 case 已由「{old_label}」改判「漏洞」，"
+                      f"agent 已正确上报（TP），原问题单失效")
+        elif outcome == "TN":
+            reason = (f"标注翻转：该 case 已由「{old_label}」改判「非漏洞」"
+                      f"（TN），原问题单失效")
+        else:
+            reason = "标注变化：该 case 已移出人工确认基线，原问题单失效"
+        dts_id = str(r.get("dts_id") or "")
+        if dts_id:
+            updates.append((dts_id, reason))
+    if not updates:
+        return 0
+
+    from ..infra.db_utils import db_query as _db_query
+
+    def _do(cur):
+        for dts_id, reason in updates:
+            cur.execute(
+                "UPDATE dts_issue SET status='invalid', invalid_reason=%s, "
+                "invalidated_at=NOW(3) WHERE dts_id=%s",
+                (reason, dts_id))
+        return len(updates)
+
+    n = _db_query(_do)
+    log("DTS", f"eval={evaluation_id} 旧单失效: {n} 条")
+    return n
+
+
 def _annotation_category(fp_reason: str) -> str:
     """从人工标注解析 FP 分类（下拉值）。
 

@@ -130,12 +130,17 @@ def list_stats(project_id: str, source_task_id: str | None = None,
 
 def list_vuln_cases(project_id: str, source_task_id: str | None = None,
                     confirmation_status: str | None = None,
-                    page_size: int = 1000, max_pages: int = 100) -> list[dict]:
+                    page_size: int = 1000, max_pages: int = 100,
+                    sort_field: str = "updated_at",
+                    sort_direction: str = "desc") -> list[dict]:
     """分页拉取漏洞中心 case。
 
     ``scope=vuln_center`` + ``project_id`` + 可选 ``source_task_ids`` 做项目/任务级过滤。
     ``confirmation_status`` 取 'vulnerable' 拉人工确认漏洞。基线只包含确认漏洞。
     默认 page_size=1000 一次取完，超 1000 自动翻页兜底。
+
+    排序默认 ``updated_at desc``（接口默认值）——人工标注变化检测按
+    "最近更新" 拉取，可只处理水位线之后的 case。
     """
     accumulated: list[dict] = []
     total: int | None = None
@@ -143,8 +148,8 @@ def list_vuln_cases(project_id: str, source_task_id: str | None = None,
         params: dict[str, str | int] = {
             "scope": "vuln_center",
             "project_id": project_id,
-            "sort_field": "created_at",
-            "sort_direction": "desc",
+            "sort_field": sort_field,
+            "sort_direction": sort_direction,
             "include_decision_reason": "true",
             "page": page,
             "page_size": page_size,
@@ -165,6 +170,34 @@ def list_vuln_cases(project_id: str, source_task_id: str | None = None,
         if total is None and len(items) < page_size:
             break
     return accumulated
+
+
+def get_project_case_updated_at(project_id: str) -> str:
+    """项目级 case 最后更新时间（max ``updated_at``）。
+
+    接口默认按 ``updated_at desc`` 排序，``page_size=1`` 只取最新一条
+    （1 次轻请求）。无 case 返回空串。人工标注变化检测的项目级水位线。
+    """
+    if not project_id:
+        return ""
+    data = _get(VULN_CENTER_API_URL, {
+        "scope": "vuln_center",
+        "project_id": project_id,
+        "sort_field": "updated_at",
+        "sort_direction": "desc",
+        "page": 1,
+        "page_size": 1,
+    }, retries=3, retry_delay=2.0, timeout=30)
+    items = (data.get("items", []) if isinstance(data, dict)
+             else (data if isinstance(data, list) else []))
+    return str(items[0].get("updated_at") or "") if items else ""
+
+
+def list_project_cases(project_id: str, page_size: int = 1000,
+                       max_pages: int = 100) -> list[dict]:
+    """拉项目全部人工确认 case（``scope=vuln_center``，按 updated_at desc）。"""
+    return list_vuln_cases(project_id, None, page_size=page_size,
+                           max_pages=max_pages)
 
 
 def list_alert_center_cases(project_id: str, source_task_id: str | None = None,
@@ -443,6 +476,8 @@ def _case_to_benchmark(c: dict, expected_label: str) -> dict:
         # 扫描账号批量确认为服务账号（如 f30039859_scan）——DTS 详情展示用
         "human_confirmation_operator": hc.get("operator") or "",
         "human_confirmation_confirmed_at": hc.get("confirmed_at") or "",
+        # case 最后更新时间：人工标注变化检测的水位线（接口默认按 updated_at 排序）
+        "updated_at": c.get("updated_at") or "",
     }
 
 

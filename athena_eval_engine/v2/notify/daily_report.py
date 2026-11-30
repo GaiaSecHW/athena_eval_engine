@@ -14,8 +14,8 @@ Owner 两类：
 - 误报率：**只展示回归后误报率**（FP 问题单 ``failed/(passed+failed)``），
   与首页看板同口径；评测报告里的单次 fpr/precision 不代表平台整体，不展示。
 - 新增问题单：``dts_issue.created_at`` 落在窗口内。
-- 未关闭问题单：``status NOT IN ('passed','not_issue','unattributable')`` 的存量
-  （无法归因视为关闭——全部线索被否定+标注不全，等标注方补充后重新开启）。
+- 未关闭问题单：``status NOT IN ('passed','not_issue','unattributable',
+  'no_regression','invalid')`` 的存量（无法归因/无回归关单/失效均视为关闭）。
 - 责任方过滤：``responsibility`` 是逗号分隔多值，用 FIND_IN_SET 精确匹配；
   agent 日报只列含 ``agent`` 责任的单，知识库/外部数据源/评测流程各自只列自己的。
 - 多责任方问题单会同时出现在 agent 日报和对应责任方日报里。
@@ -64,8 +64,9 @@ _TERMINAL_OK = ("COMPLETED", "COMPLETED_WITH_WARNINGS")
 # 未关闭问题单口径：排除已关闭状态。无法归因（unattributable）视为关闭
 # （用户定稿）：全部线索被否定+标注不全，退出修复队列等标注方补充。
 # 无回归关单（no_regression）同视为关闭（不经回归验证直接关闭）。
+# 失效（invalid）：人工标注翻转后旧单不再成立，退出未关闭口径。
 _OPEN_ISSUE_EXCLUDED = ("passed", "not_issue", "unattributable",
-                        "no_regression")
+                        "no_regression", "invalid")
 _CHANNEL = "xiaoluban"
 # 定期报告通道：独立于日报的发送记录（窗口/去重按周期，标题=日报/周报/月报）
 _CHANNEL_REPORT = "xiaoluban-report"
@@ -281,23 +282,25 @@ def _fix_rate_snapshot(as_of: datetime | None = None) -> dict:
                 cur.execute(
                     "SELECT COUNT(*) FROM dts_issue "
                     "WHERE status IN "
-                    "('passed','no_regression','unattributable')")
+                    "('passed','no_regression','unattributable','invalid')")
                 closed = int(cur.fetchone()[0] or 0)
                 cur.execute(
                     "SELECT COUNT(*) FROM dts_issue WHERE status NOT IN "
-                    "('passed','not_issue','unattributable','no_regression')")
+                    "('passed','not_issue','unattributable','no_regression',"
+                    "'invalid')")
                 open_n = int(cur.fetchone()[0] or 0)
             else:
                 cur.execute(
                     "SELECT COUNT(*) FROM dts_issue "
                     "WHERE status IN "
-                    "('passed','no_regression','unattributable') "
+                    "('passed','no_regression','unattributable','invalid') "
                     "AND COALESCE(closed_at, updated_at) <= %s",
                     (as_of,))
                 closed = int(cur.fetchone()[0] or 0)
                 cur.execute(
                     "SELECT COUNT(*) FROM dts_issue WHERE status NOT IN "
-                    "('passed','not_issue','unattributable','no_regression') "
+                    "('passed','not_issue','unattributable','no_regression',"
+                    "'invalid') "
                     "AND created_at <= %s",
                     (as_of,))
                 open_n = int(cur.fetchone()[0] or 0)
@@ -438,7 +441,8 @@ def _leader_window_stats(since: datetime, until: datetime) -> dict:
         try:
             cur.execute(
                 "SELECT agent_type, COUNT(*) FROM dts_issue "
-                "WHERE status NOT IN ('passed','not_issue','unattributable','no_regression') "
+                "WHERE status NOT IN ('passed','not_issue','unattributable',"
+                "'no_regression','invalid') "
                 "GROUP BY agent_type")
             for at, n in cur.fetchall():
                 for a in _split_agents(at):

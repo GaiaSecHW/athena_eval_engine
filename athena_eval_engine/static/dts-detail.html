@@ -196,6 +196,9 @@ async function renderDtsDetailPage(dtsId){
       +(d.adjudication
         ?'<div style="grid-column:1/-1"><span style="color:var(--gray)">裁决结论：</span><b>'+esc(DTS_ADJ_LABELS[d.adjudication]||d.adjudication)+'</b></div>'
         :'')
+      +(d.invalid_reason
+        ?'<div style="grid-column:1/-1"><span style="color:var(--gray)">失效原因：</span><b style="color:var(--amber)">'+esc(d.invalid_reason)+'</b></div>'
+        :'')
       +'<div><span style="color:var(--gray)">任务 ID：</span><b style="font-family:monospace;font-size:12px">'+esc(d.task_id||'-')+'</b></div>'
       +'<div><span style="color:var(--gray)">类型：</span><b>'+esc(caseTypeLabel)+'</b></div>'
       +'<div><span style="color:var(--gray)">Agent：</span><b>'+esc(agentLabel)+'</b></div>'

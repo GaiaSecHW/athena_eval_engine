@@ -838,11 +838,12 @@ def update_issue(dts_id: str, update: DTSUpdate):
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
     if "status" in updates and updates["status"] not in (
-            "open", "passed", "failed", "unattributable", "no_regression"):
+            "open", "passed", "failed", "unattributable", "no_regression",
+            "invalid"):
         raise HTTPException(
             status_code=400,
-            detail=f"非法状态 '{updates['status']}'，"
-                   f"合法值：open/passed/failed/unattributable/no_regression")
+            detail=f"非法状态 '{updates['status']}'，合法值："
+                   f"open/passed/failed/unattributable/no_regression/invalid")
 
     # 冲突裁决单：关闭（passed / no_regression）前必须完成裁决（四选一
     # + 业务佐证）。在通用 no_regression 关单原因校验之前执行——冲突单的

@@ -838,6 +838,34 @@ MIGRATIONS = [
         ],
     },
     {
+        "id": "057_annotation_change_detection",
+        "desc": "人工标注变化检测：evaluation_summary 增加 baseline_annotations"
+                "（评测 INGESTING 实际使用的逐 case 标注快照）；新增 "
+                "project_case_watermark（项目级 case 最后更新时间水位线）；"
+                "dts_issue 状态新增 invalid（标注翻转后旧单失效）+ "
+                "invalid_reason/invalidated_at",
+        "sql": [
+            "ALTER TABLE evaluation_summary "
+            "ADD COLUMN baseline_annotations JSON NULL "
+            "AFTER baseline_confirmed_not_vulnerable",
+            "CREATE TABLE IF NOT EXISTS project_case_watermark ("
+            "  project_id VARCHAR(64) PRIMARY KEY,"
+            "  case_updated_at DATETIME(3) NULL,"
+            "  checked_at DATETIME(3) NOT NULL "
+            "    DEFAULT CURRENT_TIMESTAMP(3) "
+            "    ON UPDATE CURRENT_TIMESTAMP(3)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "ALTER TABLE dts_issue DROP CHECK dts_issue_status_chk",
+            "ALTER TABLE dts_issue ADD CONSTRAINT dts_issue_status_chk "
+            "CHECK (status IN "
+            "('open','passed','failed','unattributable','no_regression','invalid'))",
+            "ALTER TABLE dts_issue ADD COLUMN invalid_reason TEXT NULL "
+            "AFTER adjudication",
+            "ALTER TABLE dts_issue ADD COLUMN invalidated_at DATETIME(3) NULL "
+            "AFTER invalid_reason",
+        ],
+    },
+    {
         "id": "058_project_task_summary_task_created_by",
         "desc": "project_task_summary 增加 task_created_by（平台任务创建人；"
                 "project_owner 是项目创建人，两者不同）",

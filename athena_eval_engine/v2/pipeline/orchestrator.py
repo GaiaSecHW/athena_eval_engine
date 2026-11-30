@@ -16,6 +16,7 @@ RESOLVING 阶段内完成 fact 持久化 + 因果链分析 + 问题单生成
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -90,6 +91,41 @@ def _has_lifecycle_report(evaluation_id: str, reports_dir: str) -> bool:
     return os.path.isfile(
         os.path.join(reports_dir, f"{evaluation_id}_lifecycle.json")
     )
+
+
+def _norm_annotation_summary(text) -> str:
+    """人工标注理由归一化：去首尾空白 + 压缩连续空白。
+
+    避免人工只改换行/空格导致误判为"标注更新"。
+    """
+    return " ".join(str(text or "").split())
+
+
+def _build_baseline_annotations(case_details: dict) -> dict:
+    """从 INGESTING 实际使用的 case_details 构建逐 case 人工标注快照。
+
+    只记录分析真正消费的字段（采集轮据此判断"人工标注是否更新"）：
+    - r: expected_label（VULNERABLE / NON_VULNERABLE）
+    - g: false_positive_group（决定 FP/TN 与基线是否纳入）
+    - h: human_confirmation_summary 归一化后的 md5（人工理由文字）
+    - c: human_confirmation_confirmed_at（展示/审计）
+    - u: case.updated_at（水位线/审计）
+    """
+    out: dict[str, dict] = {}
+    for cid, cd in (case_details or {}).items():
+        if not cid:
+            continue
+        summary = _norm_annotation_summary(
+            cd.get("human_confirmation_summary"))
+        out[cid] = {
+            "r": cd.get("expected_label") or "",
+            "g": cd.get("false_positive_group") or "",
+            "h": (hashlib.md5(summary.encode("utf-8")).hexdigest()
+                  if summary else ""),
+            "c": cd.get("human_confirmation_confirmed_at") or "",
+            "u": cd.get("updated_at") or "",
+        }
+    return out
 
 
 class Orchestrator:
@@ -185,9 +221,23 @@ class Orchestrator:
 
             _set_progress(evaluation_id, "因果链分析 + 问题单生成...")
             _task_id = cfg.get("manifest", {}).get("kg_task_id", "")
+            # 全部基线 case 的当前 outcome（含 TP/TN）——旧单失效判定用，
+            # 不能只看 root_cause_results（仅 FP/FN），否则发现不了"变 TP/TN"。
+            _case_outcomes = {
+                str(r.get("case_id")): str(r.get("outcome") or "")
+                for r in (case_session_matches or [])
+                if r.get("case_id")
+            }
+            # 漏报原因分析新增的 VULNERABLE 基线 case 也是 FN（仍要建单），
+            # 不能被旧单失效逻辑当成"移出基线"。
+            for _r in (fn_miss_results or []):
+                _cid = str(_r.get("case_id") or "")
+                if _cid and _cid not in _case_outcomes:
+                    _case_outcomes[_cid] = "FN"
             causal_chain = self._run_causal_chain(
                 root_cause_results, evaluation_id, reports_dir,
                 task_id=_task_id,
+                case_outcomes=_case_outcomes,
             )
             log("ORCH", f"因果链分析 done: "
                   f"{len(causal_chain.get('per_case_breakpoints', []))} "
@@ -251,6 +301,9 @@ class Orchestrator:
                     "kg_project_id", ""),
                 task_id=(cfg.get("manifest", {}) or {}).get(
                     "kg_task_id", ""),
+                # 逐 case 人工标注快照：锚定 INGESTING 实际使用的输入，
+                # 采集轮据此判断"标注是否更新"（不是 FINALIZE 现取计数）。
+                baseline_annotations=_build_baseline_annotations(case_details),
             )
             # 有数据质量告警时标记为 COMPLETED_WITH_WARNINGS
             if data_quality_warnings:
@@ -803,6 +856,8 @@ class Orchestrator:
                         "human_confirmation_summary": bm.get("human_confirmation_summary") or "",
                         "human_confirmation_operator": bm.get("human_confirmation_operator") or "",
                         "human_confirmation_confirmed_at": bm.get("human_confirmation_confirmed_at") or "",
+                        # case 最后更新时间：人工标注变化检测水位线
+                        "updated_at": bm.get("updated_at") or "",
                     }
             if runtime_baseline:
                 log("INGEST", f"运行态基线(人工确认 finished 且非 non_fp): "
@@ -1269,12 +1324,16 @@ class Orchestrator:
         self, root_cause_results: list[dict],
         evaluation_id: str = "", reports_dir: str = "",
         task_id: str = "",
+        case_outcomes: dict[str, str] | None = None,
     ) -> dict:
         """因果链分析 + 问题单生成。
 
         调用 CausalChainAnalyzer.analyze()，基于根因分析结果的
         l0_l7_breakpoints 按 Agent 类型聚合误报归因。
         分析完成后，从 per_case_breakpoints 自动生成问题单并持久化。
+
+        ``case_outcomes``：全部基线 case 的当前 outcome（含 TP/TN），
+        用于把"标注翻转后不再成立"的旧单标记失效。
         """
         from ..causal_chain.analyzer import CausalChainAnalyzer
 
@@ -1319,6 +1378,22 @@ class Orchestrator:
             log("DTS", f"eval={evaluation_id} 清理 "
                       f"{_cleanup['deleted_issues']} 条不再生成的旧行"
                       f"（备份 {_cleanup.get('backup_path')}）")
+
+        # 标注翻转后旧单失效：case 已变 TP/TN 或移出基线 → 标记 invalid +
+        # 原因（保留旧行可追溯，退出未关闭口径）。与上面的"不再生成→删除"
+        # 互补：这里处理"case 不再是问题单描述的问题"。
+        from ..dts.issue import invalidate_stale_dts_issues
+        if case_outcomes is None:
+            # 未传 outcome 时不做失效判定（避免把全部旧单误标失效）
+            result["dts_invalidated"] = 0
+        else:
+            try:
+                result["dts_invalidated"] = invalidate_stale_dts_issues(
+                    evaluation_id, case_outcomes)
+            except Exception as e:
+                log("DTS",
+                    f"eval={evaluation_id} 旧单失效标记失败（旧行保留）: {e}")
+                result["dts_invalidated"] = 0
 
         return result
 
@@ -1498,6 +1573,7 @@ class Orchestrator:
         agent_outcomes: dict | None = None,
         project_id: str = "",
         task_id: str = "",
+        baseline_annotations: dict | None = None,
     ):
         """写入 evaluation_report 表，状态设为 COMPLETED。
 
@@ -1585,10 +1661,11 @@ class Orchestrator:
                 "(evaluation_id, eval_mode, project_id, task_id, "
                 " baseline_vuln_total, baseline_confirmed_vulnerable, "
                 " baseline_confirmed_fp, baseline_confirmed_not_vulnerable, "
+                " baseline_annotations, "
                 " tp_count, fp_count, fn_count, tn_count, "
                 " recall_rate, precision_rate, fpr_rate, agent_outcomes, "
                 " breakpoint_distribution) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE "
                 "eval_mode=VALUES(eval_mode), "
                 "project_id=VALUES(project_id), task_id=VALUES(task_id), "
@@ -1596,6 +1673,7 @@ class Orchestrator:
                 "baseline_confirmed_vulnerable=VALUES(baseline_confirmed_vulnerable), "
                 "baseline_confirmed_fp=VALUES(baseline_confirmed_fp), "
                 "baseline_confirmed_not_vulnerable=VALUES(baseline_confirmed_not_vulnerable), "
+                "baseline_annotations=VALUES(baseline_annotations), "
                 "tp_count=VALUES(tp_count), fp_count=VALUES(fp_count), "
                 "fn_count=VALUES(fn_count), tn_count=VALUES(tn_count), "
                 "recall_rate=VALUES(recall_rate), "
@@ -1609,6 +1687,7 @@ class Orchestrator:
                     project_id or "",
                     task_id or "",
                     *(baseline if baseline else (None, None, None, None)),
+                    _json_dumps(baseline_annotations or {}),
                     int(rp.get("tp_count") or 0),
                     int(rp.get("fp_count") or 0),
                     int(rp.get("fn_count") or 0),

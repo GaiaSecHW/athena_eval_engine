@@ -47,6 +47,11 @@ _INSERT_SQL = (
     "  analysis_data_path=VALUES(analysis_data_path),"
     "  session_chains=VALUES(session_chains),"
     "  agent_type=VALUES(agent_type), case_type=VALUES(case_type),"
+    # 失效单重新生成（标注翻转回来）→ 清空失效标记并重新打开。
+    # 赋值顺序：先按旧 status 清 invalid_*，最后再改 status（MySQL 左到右求值）。
+    "  invalid_reason=IF(status='invalid', NULL, invalid_reason),"
+    "  invalidated_at=IF(status='invalid', NULL, invalidated_at),"
+    "  status=IF(status='invalid', 'open', status),"
     "  responsibility=VALUES(responsibility)"
 )
 
@@ -59,7 +64,7 @@ _SELECT_COLUMNS = (
     " d.session_chains,"
     " d.replay_eval_id, d.replay_result, d.replay_data,"
     " d.status, d.responsibility, d.hypothesis_confirmations, d.close_reason,"
-    " d.adjudication,"
+    " d.adjudication, d.invalid_reason, d.invalidated_at,"
     " d.created_at, d.updated_at, d.closed_at,"
     " e.evaluation_name"
 )
@@ -73,7 +78,8 @@ _FROM_JOIN = " dts_issue d LEFT JOIN evaluation e ON d.evaluation_id = e.evaluat
 _LIST_COLUMNS = (
     "d.dts_id, d.evaluation_id, d.task_id, d.case_id, d.vuln_title, d.agent_type,"
     " d.case_type, d.cause_code, d.breakpoint_level, d.label_quality,"
-    " d.status, d.responsibility, d.close_reason, d.analysis_data_path,"
+    " d.status, d.responsibility, d.close_reason, d.invalid_reason,"
+    " d.analysis_data_path,"
     " d.created_at, d.updated_at, d.closed_at,"
     " e.evaluation_name"
 )
@@ -81,7 +87,8 @@ _LIST_COLUMNS = (
 _LIST_KEYS = (
     "dts_id", "evaluation_id", "task_id", "case_id", "vuln_title", "agent_type",
     "case_type", "cause_code", "breakpoint_level", "label_quality",
-    "status", "responsibility", "close_reason", "analysis_data_path",
+    "status", "responsibility", "close_reason", "invalid_reason",
+    "analysis_data_path",
     "created_at", "updated_at", "closed_at",
     "evaluation_name",
 )
@@ -106,7 +113,7 @@ def _row_to_dict(row) -> dict:
         "session_chains",
         "replay_eval_id", "replay_result", "replay_data",
         "status", "responsibility", "hypothesis_confirmations", "close_reason",
-        "adjudication",
+        "adjudication", "invalid_reason", "invalidated_at",
         "created_at", "updated_at", "closed_at",
         "evaluation_name",
     )
@@ -558,11 +565,11 @@ def _build_issue_where(
         where_parts.append("FIND_IN_SET(%s, d.responsibility) > 0")
         params.append(responsibility)
     if status == "open":
-        # 未关闭 = 尚未回归通过/判定非问题/无法归因/无回归关单
-        # （无法归因与无回归关单均视为关闭：退出修复队列）
+        # 未关闭 = 尚未回归通过/判定非问题/无法归因/无回归关单/失效
+        # （无法归因、无回归关单、失效均视为关闭：退出修复队列）
         where_parts.append(
             "d.status NOT IN "
-            "('passed','not_issue','unattributable','no_regression')")
+            "('passed','not_issue','unattributable','no_regression','invalid')")
     elif status:
         where_parts.append("d.status = %s")
         params.append(status)
