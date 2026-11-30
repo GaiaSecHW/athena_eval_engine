@@ -545,7 +545,7 @@ async function renderDtsDetailPage(dtsId){
                 return;
               }
               html+='<div style="margin-top:6px;padding:8px 10px;background:var(--p2);border-radius:8px">'
-                +'<div style="font-size:12px;color:var(--sub);font-family:monospace">'+esc(c.fact_type||'')+' · '+esc(c.source||'')+' · '+esc(c.session_id||'')+' · event '+esc(String(c.event_idx==null?'-':c.event_idx))+'</div>'
+                +'<div style="font-size:12px;color:var(--sub);font-family:monospace">'+esc(DTS_FACT_TYPE_LABELS[c.fact_type]||c.fact_type||'')+' · '+esc(c.source||'')+' · '+esc(c.session_id||'')+' · event '+esc(String(c.event_idx==null?'-':c.event_idx))+'</div>'
                 +'<div style="font-size:13px;margin-top:4px;white-space:pre-wrap">'+esc(c.quote||'')+'</div>'
                 +'</div>';
             });
@@ -553,7 +553,7 @@ async function renderDtsDetailPage(dtsId){
           }
           var counterEv=hdata.counter_evidence||'';
           if(counterEv){
-            html+='<div style="padding:10px 12px;font-size:14px;border-bottom:1px solid var(--bd)"><b style="color:var(--sub)">反证：</b>'+esc(counterEv)+'</div>';
+            html+='<div style="padding:10px 12px;font-size:14px;border-bottom:1px solid var(--bd)"><b style="color:var(--sub)">证据与假设的矛盾点：</b>'+esc(counterEv)+'</div>';
           }
           // 支撑断点：该线索引用的断点
           var myBps=allBreakpoints.filter(function(b){

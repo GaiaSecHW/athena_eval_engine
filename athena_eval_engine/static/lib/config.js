@@ -27,6 +27,13 @@ const DTS_STATUS_LABELS = {"open":"未关闭","passed":"回归通过","failed":"
 const DTS_STATUS_COLORS = {"open":"var(--gray)","passed":"var(--green)","failed":"var(--red)","unattributable":"var(--amber)","no_regression":"var(--acc)"};
 const DTS_RESP_LABELS = {"agent":"Agent","knowledge":"知识库","knowledge_base":"知识库","memory":"记忆","external_data_source":"外部数据源","eval_process":"评测流程"};
 const DTS_CASE_TYPE_LABELS = {"FP":"误报","FN":"漏报"};
+// 证据卡 fact_type → 中文标签（counter_evidence 即「证据与假设的矛盾点」：
+// 证据卡中与假设冲突的事实，与假设卡「证据与假设的矛盾点」行同一概念同一用词）
+const DTS_FACT_TYPE_LABELS = {
+  "repo_fact":"仓库代码/配置事实","deployment_fact":"部署/运行时事实",
+  "knowledge_access":"知识/记忆访问","agent_conclusion":"Agent 结论",
+  "omission":"缺失检查","counter_evidence":"证据与假设的矛盾点"
+};
 // ── L 级别 / 成因 标准标签（唯一来源，与后端 core/causal_levels.py 一致）──
 // L 级别是「检查项」，成因码是「失败原因」，两者不得混用：
 //   L2 永远叫「发起访问」；「该查没查」是成因 A 的标签。
