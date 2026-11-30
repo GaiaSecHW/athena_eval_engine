@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from ...infrastructure.concurrency import get as _conc_get
 from ..infra.log_util import log
 from ..persistence.dts_repo import (
+    attach_list_confirmation,
     get_dts_issue,
     list_dts_issues,
     update_dts_issue,
@@ -144,6 +145,9 @@ def list_issues(
             limit=limit,
             offset=offset,
         )
+        # 人工确认信息（标注理由/终审者）：只读当前页的分析文件补齐，
+        # 失败/缺失静默降级（详情页有实时回填与完整展示）
+        attach_list_confirmation(issues)
         stats = get_dts_stats(
             evaluation_id=evaluation_id,
             agent_type=agent_type,

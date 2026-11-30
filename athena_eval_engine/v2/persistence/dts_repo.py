@@ -69,10 +69,11 @@ _FROM_JOIN = " dts_issue d LEFT JOIN evaluation e ON d.evaluation_id = e.evaluat
 
 # 列表页专用精简列：不取 session_chains(MEDIUMTEXT)/breakpoint_desc/root_cause/
 # solution/hypotheses/replay_data 等大字段——列表只展示标题/类型/状态/质量。
+# analysis_data_path 仅用于读分析文件补「人工确认信息」（标注理由/终审者）。
 _LIST_COLUMNS = (
     "d.dts_id, d.evaluation_id, d.task_id, d.case_id, d.vuln_title, d.agent_type,"
     " d.case_type, d.cause_code, d.breakpoint_level, d.label_quality,"
-    " d.status, d.responsibility, d.close_reason,"
+    " d.status, d.responsibility, d.close_reason, d.analysis_data_path,"
     " d.created_at, d.updated_at, d.closed_at,"
     " e.evaluation_name"
 )
@@ -80,7 +81,7 @@ _LIST_COLUMNS = (
 _LIST_KEYS = (
     "dts_id", "evaluation_id", "task_id", "case_id", "vuln_title", "agent_type",
     "case_type", "cause_code", "breakpoint_level", "label_quality",
-    "status", "responsibility", "close_reason",
+    "status", "responsibility", "close_reason", "analysis_data_path",
     "created_at", "updated_at", "closed_at",
     "evaluation_name",
 )
@@ -205,6 +206,40 @@ def upsert_dts_issues(issues: list[dict], evaluation_id: str,
     count = _db_query(_do_insert)
     log("DTS_REPO", f"upsert_dts_issues: wrote {count} issues for eval={evaluation_id}")
     return count
+
+
+def attach_list_confirmation(issues: list[dict]) -> None:
+    """列表页「人工确认信息」：读各问题单的分析文件，补标注理由/终审者。
+
+    只读当前页的条数（列表专用，非全量）；文件缺失/字段缺失静默降级为
+    空（列表是概览，完整信息含实时回填看详情页）。文件里没有终审者时
+    **不实时查漏洞中心**——列表页不做 N 次外部调用，只用冻结数据；
+    新数据文件自带终审者，老数据留空显示「-」。
+    """
+    import os
+    import json as _json
+    from ...config_loader import get_reports_dir
+
+    reports_dir = get_reports_dir()
+    for issue in issues:
+        issue["human_confirmation"] = {"summary": "", "operator": ""}
+        path = issue.get("analysis_data_path")
+        if not path:
+            continue
+        try:
+            with open(os.path.join(reports_dir, path), "r",
+                      encoding="utf-8") as f:
+                data = _json.load(f)
+        except Exception as e:
+            log("DTS_REPO", f"列表人工确认信息读取失败"
+                            f" dts_id={issue.get('dts_id')}: {e}")
+            continue
+        if not isinstance(data, dict):
+            continue
+        issue["human_confirmation"] = {
+            "summary": str(data.get("human_confirmation_summary") or ""),
+            "operator": str(data.get("human_confirmation_operator") or ""),
+        }
 
 
 def get_dts_issue(dts_id: str) -> dict | None:

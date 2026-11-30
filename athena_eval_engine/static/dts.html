@@ -182,6 +182,29 @@ function dtsOpenDetail(dtsId){
   window.open(_INGRESS+'/dts/'+encodeURIComponent(dtsId), '_blank');
 }
 
+// 标记「无法归因」：全部线索被人工否定且标注信息不全时，当前材料无法
+// 确定根因——标记后等待标注方补充信息再重新开启（口径与详情页一致）
+function dtsMarkUnattributable(dtsId){
+  if(!dtsId)return;
+  showConfirm({
+    icon:'🚫',
+    iconBg:'rgba(251,191,36,.12)',
+    iconColor:'var(--amber)',
+    title:'标记无法归因',
+    desc:'确认标记为「无法归因」？适用于：全部线索已被人工否定为非真根因，且人工标注信息不全（无法区分线索/标注待确认）——当前材料无法确定根因。',
+    risks:['标记后该单视为关闭：退出未关闭统计与修复队列','退出路径：标注方补充完整标注信息后重新开启/重新分析'],
+    confirmText:'标记无法归因',
+    confirmColor:'var(--amber)',
+    onConfirm:function(){
+      jput('/api/v2/dts/'+encodeURIComponent(dtsId),{status:'unattributable'})
+        .then(function(){loadDtsPage();})
+        .catch(function(e){
+          showConfirm({icon:'❌',iconBg:'rgba(220,38,38,.12)',iconColor:'var(--red)',title:'操作失败',desc:String(e),confirmText:'知道了',confirmColor:'var(--red)'});
+        });
+    }
+  });
+}
+
 function renderDtsTable(){
   // 后端已按全部筛选条件（含 responsibility）SQL 过滤+分页，前端直接渲染当前页
   if(!_dtsData){return;}
@@ -189,7 +212,7 @@ function renderDtsTable(){
     $("dts-table").innerHTML='<div style="color:var(--sub);padding:20px;text-align:center">无匹配问题单</div>';
     return;
   }
-  var html='<table><thead><tr><th>问题单 ID</th><th>漏洞名称</th><th>Case ID</th><th>评测名称</th><th>类型</th><th>Agent</th><th>责任方</th><th>级别</th><th>成因</th><th>状态</th><th>标注质量</th><th>创建时间</th><th>操作</th></tr></thead><tbody>';
+  var html='<table><thead><tr><th>问题单 ID</th><th>漏洞名称</th><th>Case ID</th><th>评测名称</th><th>类型</th><th>Agent</th><th>责任方</th><th>人工确认信息</th><th>状态</th><th>标注质量</th><th>创建时间</th><th>操作</th></tr></thead><tbody>';
   _dtsData.forEach(function(i){
     var lqPrecision='',lqColor='var(--gray)',lqLabel='-';
     try{
@@ -209,14 +232,25 @@ function renderDtsTable(){
       +'<td><span class="bdg" style="background:rgba('+(i.case_type==='FP'?'248,113,113':'251,191,36')+',.18);color:'+(i.case_type==='FP'?'var(--red)':'var(--amber)')+'">'+esc(DTS_CASE_TYPE_LABELS[i.case_type]||i.case_type||'-')+'</span></td>'
       +'<td style="font-size:14px">'+esc(dtsAgentLabel(i.agent_type))+'</td>'
       +'<td style="font-size:14px">'+esc(dtsRespLabel(i.responsibility))+'</td>'
-      +'<td style="font-size:13px;white-space:nowrap" title="'+esc((function(){var lv=DTS_CAUSE_TO_LEVEL[i.cause_code]||'';return LEVEL_DESCRIPTIONS[lv]||'';})())+'">'+esc((function(){var lv=DTS_CAUSE_TO_LEVEL[i.cause_code]||'';return lv?(lv+' '+(LEVEL_LABELS[lv]||'')):'-';})())+'</td>'
-      +'<td style="font-size:13px;max-width:340px">'+esc(DTS_CAUSE_DESCRIPTIONS[i.cause_code]||DTS_CAUSE_LABELS[i.cause_code]||i.cause_code||'-')+'</td>'
+      // 人工确认信息：标注理由（悬浮看全文）+ 终审者小字（分析文件冻结数据，
+      // 实时回填与完整理由列表看详情页）
+      +'<td style="font-size:13px;max-width:320px">'
+      +(function(){
+        var hc=i.human_confirmation||{},s=hc.summary||'';
+        if(!s){return '-';}
+        var op=hc.operator||'';
+        return '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(s)+'">'+esc(s)+'</div>'
+          +(op?'<div style="font-size:12px;color:var(--sub);margin-top:2px">终审者：'+esc(op)+'</div>':'');
+      })()
+      +'</td>'
       +'<td style="max-width:220px"><span class="bdg" style="background:rgba(107,114,128,.15);color:'+(DTS_STATUS_COLORS[i.status]||'var(--gray)')+'">'+esc(DTS_STATUS_LABELS[i.status])+'</span>'
       +(i.close_reason?'<div style="font-size:12px;color:var(--sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="关单原因：'+esc(i.close_reason)+'">原因：'+esc(i.close_reason)+'</div>':'')
       +'</td>'
       +'<td>'+(lqPrecision?'<span class="bdg" style="background:rgba(107,114,128,.15);color:'+lqColor+'">'+esc(lqLabel)+'</span>':'-')+'</td>'
       +'<td style="font-size:13px;color:var(--sub)">'+esc(fmtDate(i.created_at))+'</td>'
-      +'<td><button class="btn g" style="font-size:12px;padding:3px 10px" onclick="dtsOpenDetail(\''+esc(i.dts_id)+'\')">详情</button></td>'
+      +'<td style="white-space:nowrap"><button class="btn g" style="font-size:12px;padding:3px 10px" onclick="dtsOpenDetail(\''+esc(i.dts_id)+'\')">详情</button>'
+      +(i.status==='open'?' <button class="btn g" style="font-size:12px;padding:3px 10px;color:var(--amber)" onclick="dtsMarkUnattributable(\''+esc(i.dts_id)+'\')">无法归因</button>':'')
+      +'</td>'
       +'</tr>';
   });
   html+='</tbody></table>';
