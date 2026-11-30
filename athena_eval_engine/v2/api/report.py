@@ -66,6 +66,7 @@ def summary(project_id: str | None = None, task_id: str | None = None,
             keyword: str | None = None,
             project_keyword: str | None = None,
             task_keyword: str | None = None,
+            owner_keyword: str | None = None,
             agent: str | None = None,
             vuln_nonzero: bool = False,
             finished_from: str | None = None,
@@ -79,8 +80,8 @@ def summary(project_id: str | None = None, task_id: str | None = None,
     - project_id: 按项目 ID 精确过滤
     - task_id: 按任务 ID 精确过滤
     - keyword: 按项目名/任务名模糊搜索（单框合并搜索）
-    - project_keyword / task_keyword: 项目名、任务名分开模糊搜索
-      （前端两个输入框各自传参，不再共用一个 keyword 互相覆盖）
+    - project_keyword / task_keyword / owner_keyword: 项目名、任务名、
+      负责人分开模糊搜索（前端输入框各自传参，不互相覆盖）
     - vuln_nonzero: 只列出漏洞总数 > 0 的记录
     - finished_from / finished_to: 任务结束时间范围
       （YYYY-MM-DD 扩成全天边界；KPI 聚合同过滤口径）
@@ -218,6 +219,9 @@ def summary(project_id: str | None = None, task_id: str | None = None,
     if task_keyword:
         where.append("task_name LIKE %s")
         params.append(f"%{task_keyword}%")
+    if owner_keyword:
+        where.append("project_owner LIKE %s")
+        params.append(f"%{owner_keyword}%")
     if agent:
         where.append("agent_type = %s")
         params.append(agent)

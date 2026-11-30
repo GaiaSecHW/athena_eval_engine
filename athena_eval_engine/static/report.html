@@ -150,6 +150,7 @@ function renderReport(){
     <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap">
       <input id="f-proj" placeholder="按项目名过滤…" style="max-width:200px">
       <input id="f-task" placeholder="按任务名过滤…" style="max-width:200px">
+      <input id="f-owner" placeholder="按负责人过滤…" style="max-width:160px">
       <select id="f-agent" style="width:auto;max-width:140px"><option value="">全部 Agent</option></select>
       <span id="f-dept"></span>
       <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--sub);white-space:nowrap"><input type="checkbox" id="f-vuln">漏洞总数&gt;0</label>
@@ -227,11 +228,13 @@ async function load(page){
   const btn=$("refresh-btn");if(btn)btn.disabled=true;
   const pj=($("f-proj")||{}).value?$("f-proj").value.trim():"";
   const tk=($("f-task")||{}).value?$("f-task").value.trim():"";
+  const ow=($("f-owner")||{}).value?$("f-owner").value.trim():"";
   const ag=($("f-agent")||{}).value||"";
   const sortVal=($("f-sort")||{}).value||"started_at_desc";
   const params=new URLSearchParams({page:curPage,page_size:PAGE_SIZE,alive:"0"});
   if(pj)params.set("project_keyword",pj);
   if(tk)params.set("task_keyword",tk);
+  if(ow)params.set("owner_keyword",ow);
   if(ag)params.set("agent",ag);
   if(_deptIds.length)params.set("department_id",_deptIds.join(","));
   var fv=$("f-vuln");
