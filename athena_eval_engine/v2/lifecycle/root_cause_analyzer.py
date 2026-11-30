@@ -1117,6 +1117,9 @@ class RootCauseAnalyzer:
                 # 详情页「人工确认信息」卡展示标注者
                 "human_confirmation_operator": str(
                     case.get("human_confirmation_operator") or ""),
+                # 人工确认时间（漏洞中心终审时刻）——与终审者同源展示
+                "human_confirmation_confirmed_at": str(
+                    case.get("human_confirmation_confirmed_at") or ""),
                 # 编号理由列表（结构化人工理由；FN/无标注为空列表）。
                 # 详情页据此渲染「理由N：…」+ 线索对应徽标 + 覆盖缺口
                 "annotation_reasons": annotation_reasons,
@@ -1134,6 +1137,15 @@ class RootCauseAnalyzer:
         for i, case in enumerate(fp_cases):
             hit = _rca_cache_load(case, task_id)
             if hit is not None:
+                # 老缓存缺终审者/确认时间（展示字段，晚于缓存结构加入）——
+                # 用当前 case 基线数据补上（重跑时基线必重拉，字段总有），
+                # 不加缓存版本、不触发重分析（展示字段不影响根因结论）
+                for k in ("human_confirmation_operator",
+                          "human_confirmation_confirmed_at"):
+                    if not hit.get(k):
+                        v = str(case.get(k) or "")
+                        if v:
+                            hit[k] = v
                 results[i] = hit
             else:
                 to_analyze.append((i, case))
