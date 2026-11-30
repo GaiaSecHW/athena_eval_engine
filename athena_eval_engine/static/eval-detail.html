@@ -410,6 +410,57 @@ function renderDtsSection(evalId,issues,stats){
     +'<h4 style="font-size:16px;margin-bottom:8px">状态流水线</h4>'+statusBars
     +'</div>';
 
+  // 人工确认信息汇总：按确认原因类别（漏洞中心误报下拉项）合并计数，
+  // 类别内相同全文再合并——批量扫描确认的同模板理由不再逐条刷屏。
+  // 文本格式「误报：<类别>：<说明>」或「误报：<类别>」；
+  // 非模板文本整条自成一类。按数量降序。
+  function hcCategory(s){
+    var t=String(s||'').trim();
+    var m=t.match(/^误报[：:]\s*(.+)$/);
+    if(!m)return t;
+    var rest=m[1];
+    var i=rest.search(/[：:]/);
+    return i>=0?rest.slice(0,i).trim():rest.trim();
+  }
+  var hcGroups={};
+  issues.forEach(function(i){
+    var hc=i.human_confirmation||{};
+    var s=hc.summary||'';
+    if(!s)return;
+    var cat=hcCategory(s);
+    var g=hcGroups[cat];
+    if(!g){g=hcGroups[cat]={count:0,texts:{},operators:{}};}
+    g.count++;
+    g.texts[s]=(g.texts[s]||0)+1;
+    if(hc.operator)g.operators[hc.operator]=true;
+  });
+  var hcArr=Object.keys(hcGroups).map(function(k){return {cat:k,g:hcGroups[k]};})
+    .sort(function(a,b){return b.g.count-a.g.count;});
+  var hcHtml='';
+  if(hcArr.length){
+    var hcCovered=hcArr.reduce(function(n,x){return n+x.g.count;},0);
+    var hcRows=hcArr.map(function(x){
+      var g=x.g,ops=Object.keys(g.operators);
+      var texts=Object.keys(g.texts).map(function(t){return {t:t,n:g.texts[t]};})
+        .sort(function(a,b){return b.n-a.n;});
+      var detail=texts.map(function(tx){
+        return '<div style="font-size:13px;color:var(--sub);padding:4px 0 4px 10px;border-left:2px solid var(--bd);margin-top:4px;white-space:pre-wrap;word-break:break-all">'
+          +'<b style="color:var(--txt)">'+tx.n+'</b> 张 · '+esc(tx.t)+'</div>';
+      }).join('');
+      return '<tr>'
+        +'<td style="font-size:14px;font-weight:600;white-space:nowrap">'+esc(x.cat)+'</td>'
+        +'<td style="font-size:13px;white-space:nowrap">'+(ops.length?esc(ops.join('、')):'-')+'</td>'
+        +'<td style="font-size:14px;font-weight:600">'+g.count+'</td>'
+        +'<td style="font-size:13px;max-width:560px">'+detail+'</td>'
+        +'</tr>';
+    }).join('');
+    hcHtml='<div class="card" style="margin-bottom:16px"><h3>人工确认信息汇总</h3>'
+      +'<div style="color:var(--sub);font-size:13px;margin-bottom:8px">共 '+hcArr.length+' 类确认原因，覆盖 '
+      +hcCovered+' / '+issues.length+' 张问题单（相同原因类别已合并，明细内相同内容再合并计数）</div>'
+      +'<div style="overflow-x:auto"><table><thead><tr><th>确认原因类别</th><th>终审者</th><th>数量</th><th>明细</th></tr></thead><tbody>'
+      +hcRows+'</tbody></table></div></div>';
+  }
+
   var listHtml='';
   if(issues.length){
     listHtml='<div class="card" style="margin-bottom:16px"><h3>问题单列表</h3><table><thead><tr><th>问题单 ID</th><th>漏洞名称</th><th>Case ID</th><th>类型</th><th>责任方</th><th>级别</th><th>成因</th><th>状态</th><th>操作</th></tr></thead><tbody>';
@@ -446,7 +497,7 @@ function renderDtsSection(evalId,issues,stats){
       +skipRows+'</tbody></table></div></div>';
   }
 
-  container.innerHTML=summaryHtml+listHtml+skippedHtml;
+  container.innerHTML=summaryHtml+hcHtml+listHtml+skippedHtml;
 }
 
 // ===== 通用操作 =====
