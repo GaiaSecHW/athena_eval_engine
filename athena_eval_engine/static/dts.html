@@ -246,6 +246,7 @@ function renderDtsTable(){
       +'</td>'
       +'<td style="max-width:220px"><span class="bdg" style="background:rgba(107,114,128,.15);color:'+(DTS_STATUS_COLORS[i.status]||'var(--gray)')+'">'+esc(DTS_STATUS_LABELS[i.status])+'</span>'
       +(i.close_reason?'<div style="font-size:12px;color:var(--sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="关单原因：'+esc(i.close_reason)+'">原因：'+esc(i.close_reason)+'</div>':'')
+      +(i.invalid_reason?'<div style="font-size:12px;color:var(--amber);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="失效原因：'+esc(i.invalid_reason)+'">失效原因：'+esc(i.invalid_reason)+'</div>':'')
       +'</td>'
       +'<td>'+(lqPrecision?'<span class="bdg" style="background:rgba(107,114,128,.15);color:'+lqColor+'">'+esc(lqLabel)+'</span>':'-')+'</td>'
       +'<td style="font-size:13px;color:var(--sub)">'+esc(fmtDate(i.created_at))+'</td>'
