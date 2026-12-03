@@ -274,6 +274,8 @@ def _fix_rate_snapshot(as_of: datetime | None = None) -> dict:
       （closed_at 历史为 NULL 时用 updated_at 兜底，近似；
       关闭后重开的 closed_at 已清空，按未关闭计）；
     - 未关闭按当前非关闭态 + created_at <= 锚点（当时已存在）；
+    - 失效（invalid）**不占问题数量**（用户定稿）：不进已关闭、不进未关闭、
+      不进分母——标注翻转后旧单已不成立，既不算"已修复"也不算"待修复"；
     - 总量=已关闭+未关闭（not_issue 不进任何一侧，与未关闭口径一致）。
     """
     def _do(cur):
@@ -282,7 +284,7 @@ def _fix_rate_snapshot(as_of: datetime | None = None) -> dict:
                 cur.execute(
                     "SELECT COUNT(*) FROM dts_issue "
                     "WHERE status IN "
-                    "('passed','no_regression','unattributable','invalid')")
+                    "('passed','no_regression','unattributable')")
                 closed = int(cur.fetchone()[0] or 0)
                 cur.execute(
                     "SELECT COUNT(*) FROM dts_issue WHERE status NOT IN "
@@ -293,7 +295,7 @@ def _fix_rate_snapshot(as_of: datetime | None = None) -> dict:
                 cur.execute(
                     "SELECT COUNT(*) FROM dts_issue "
                     "WHERE status IN "
-                    "('passed','no_regression','unattributable','invalid') "
+                    "('passed','no_regression','unattributable') "
                     "AND COALESCE(closed_at, updated_at) <= %s",
                     (as_of,))
                 closed = int(cur.fetchone()[0] or 0)

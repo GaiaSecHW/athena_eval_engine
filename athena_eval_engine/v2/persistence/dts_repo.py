@@ -887,7 +887,7 @@ def get_dts_stats(
             "by_status": {"open": N, "passed": N, "failed": N},
             "by_agent_type": {"turing": N, "argo": N, ...},
             "by_cause_code": {"A": N, "B": N, ...},
-            "total": N,
+            "total": N,   # 问题单总数：失效不计入（status=invalid 显式筛选时除外）
         }
     """
     where_clause, params = _build_issue_where(
@@ -991,9 +991,13 @@ def get_dts_stats(
                 elif is_root is False:
                     confirmed_not_root += 1
 
-        # 总数
-        cur.execute(f"SELECT COUNT(*) FROM{_FROM_JOIN}{where_clause}", params)
-        total = cur.fetchone()[0]
+        # 总数：失效不占问题数量（用户定稿）——不计入总量；
+        # 显式按状态筛选时按筛选口径统计（如 status=invalid 仍返回失效单数）
+        if (status or "").strip():
+            total = sum(int(n or 0) for n in by_status.values())
+        else:
+            total = sum(int(n or 0) for st_, n in by_status.items()
+                        if st_ != "invalid")
 
         return {
             "by_status": by_status,
