@@ -206,6 +206,75 @@ function dtsMarkUnattributable(dtsId){
   });
 }
 
+// 无回归关单：确认流程与问题单详情页完全一致（预设原因单选 + 自定义必填，
+// 原因必填；PUT status=no_regression + close_reason）。
+// 冲突裁决单（知识证据与人工标注矛盾）必须先完成裁决——列表拿不到线索数据，
+// 点击时取一次详情判断，冲突则引导到详情页完成裁决关单。
+async function dtsNoRegressionClose(dtsId){
+  if(!dtsId)return;
+  var cur=null;
+  try{cur=await jget('/api/v2/dts/'+encodeURIComponent(dtsId));}catch(e){}
+  var hyps=[];
+  try{
+    hyps=cur&&(typeof cur.hypotheses==='string'
+      ?JSON.parse(cur.hypotheses||'[]'):(cur.hypotheses||[]));
+  }catch(e){hyps=[];}
+  if((hyps||[]).some(function(h){return h&&h._kb_conflict_primary;})){
+    showConfirm({
+      icon:'⚖️',iconBg:'rgba(217,119,6,.12)',iconColor:'var(--amber)',
+      title:'该单需先完成矛盾裁决',
+      desc:'该单为知识矛盾裁决单（知识证据与人工标注矛盾），关闭前必须先四选一裁决并填写业务佐证。列表页不支持裁决，请到详情页完成。',
+      confirmText:'去详情页',confirmColor:'var(--acc)',
+      onConfirm:function(){dtsOpenDetail(dtsId);}
+    });
+    return;
+  }
+  var ov=document.createElement('div');ov.className='modal-overlay';
+  var _radioStyle='width:16px;height:16px;flex:none;margin:0;padding:0;accent-color:var(--acc)';
+  var radios=DTS_CLOSE_REASONS.map(function(r,i){
+    return '<label style="display:flex;gap:10px;align-items:center;font-size:14px;margin:0 0 10px;cursor:pointer">'
+      +'<input type="radio" name="dts-close-reason" value="'+esc(r)+'" style="'+_radioStyle+'"'+(i===0?' checked':'')+'>'
+      +'<span>'+esc(r)+'</span></label>';
+  }).join('');
+  ov.innerHTML='<div class="modal">'
+    +'<div class="modal-head"><div class="modal-icon" style="background:rgba(37,99,235,.12);color:var(--acc)">🚪</div><h3>无回归关单</h3></div>'
+    +'<div class="modal-body">'
+    +'<p style="font-size:14px;margin-bottom:12px">不经回归验证直接关闭本问题单——<b>必须选择或填写关单原因</b>：</p>'
+    +radios
+    +'<label style="display:flex;gap:10px;align-items:center;font-size:14px;cursor:pointer;margin-bottom:8px">'
+      +'<input type="radio" name="dts-close-reason" value="__custom__" style="'+_radioStyle+'">'
+      +'<span>自定义原因</span></label>'
+    +'<input id="dts-close-custom" placeholder="选「自定义原因」后填写…" style="display:block;width:calc(100% - 26px);box-sizing:border-box;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--p2);color:var(--txt);font-size:14px;font-family:inherit;margin-left:26px;margin-bottom:4px">'
+    +'</div>'
+    +'<div class="modal-foot"><button class="btn g" style="font-size:15px;padding:8px 20px" onclick="this.closest(\'.modal-overlay\').remove()">取消</button>'
+    +'<button class="btn" style="font-size:15px;padding:8px 20px;background:var(--acc)" id="dts-close-confirm">确认关单</button></div></div>';
+  document.body.appendChild(ov);
+  ov.addEventListener('click',function(e){if(e.target===ov)ov.remove();});
+  document.getElementById('dts-close-custom').onclick=function(){
+    var r=ov.querySelector('input[name="dts-close-reason"][value="__custom__"]');
+    if(r)r.checked=true;
+  };
+  document.getElementById('dts-close-confirm').onclick=function(){
+    var sel=ov.querySelector('input[name="dts-close-reason"]:checked');
+    var reason='';
+    if(sel&&sel.value==='__custom__'){
+      var el=document.getElementById('dts-close-custom');
+      reason=(el&&el.value||'').trim();
+    }else if(sel){
+      reason=sel.value;
+    }
+    if(!reason){
+      alert('必须选择或填写关单原因');return;
+    }
+    ov.remove();
+    jput('/api/v2/dts/'+encodeURIComponent(dtsId),{status:'no_regression',close_reason:reason})
+      .then(function(){loadDtsPage();})
+      .catch(function(e){
+        showConfirm({icon:'❌',iconBg:'rgba(220,38,38,.12)',iconColor:'var(--red)',title:'关单失败',desc:String(e),confirmText:'知道了',confirmColor:'var(--red)'});
+      });
+  };
+}
+
 function renderDtsTable(){
   // 后端已按全部筛选条件（含 responsibility）SQL 过滤+分页，前端直接渲染当前页
   if(!_dtsData){return;}
@@ -252,6 +321,7 @@ function renderDtsTable(){
       +'<td style="font-size:13px;color:var(--sub)">'+esc(fmtDate(i.created_at))+'</td>'
       +'<td style="white-space:nowrap"><button class="btn g" style="font-size:12px;padding:3px 10px" onclick="dtsOpenDetail(\''+esc(i.dts_id)+'\')">详情</button>'
       +(i.status==='open'?' <button class="btn g" style="font-size:12px;padding:3px 10px;color:var(--amber)" onclick="dtsMarkUnattributable(\''+esc(i.dts_id)+'\')">无法归因</button>':'')
+      +(i.status==='open'?' <button class="btn g" style="font-size:12px;padding:3px 10px;color:var(--acc)" onclick="dtsNoRegressionClose(\''+esc(i.dts_id)+'\')">无回归关单</button>':'')
       +'</td>'
       +'</tr>';
   });

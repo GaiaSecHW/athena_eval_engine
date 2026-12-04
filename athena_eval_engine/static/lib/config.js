@@ -35,6 +35,17 @@ const DTS_FACT_TYPE_LABELS = {
   "knowledge_access":"知识/记忆访问","agent_conclusion":"Agent 结论",
   "omission":"缺失检查","counter_evidence":"证据与假设的矛盾点"
 };
+// 无回归关单预设原因（可自定义，原因必填）——列表页与详情页共用同一流程
+const DTS_CLOSE_REASONS = [
+  '需要项目经理去知识库上传相关业务知识'
+];
+// 冲突裁决结论标签（知识矛盾裁决单关闭时四选一）
+const DTS_ADJ_LABELS = {
+  agent_should_have_queried: '① 该查没查（责任：Agent）',
+  knowledge_wrong: '② 知识库知识有误（修正/下架）',
+  knowledge_missing: '③ 知识库无相关知识（补充）',
+  vuln_stands: '④ 漏洞成立（默认方向，待改标注）'
+};
 // ── L 级别 / 成因 标准标签（唯一来源，与后端 core/causal_levels.py 一致）──
 // L 级别是「检查项」，成因码是「失败原因」，两者不得混用：
 //   L2 永远叫「发起访问」；「该查没查」是成因 A 的标签。

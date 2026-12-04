@@ -892,18 +892,8 @@ async function renderDtsDetailPage(dtsId){
 }
 
 // 假定线索根因确认
-// 无回归关单预设原因（可自定义，原因必填）
-const DTS_CLOSE_REASONS = [
-  '需要项目经理去知识库上传相关业务知识'
-];
-
-// 冲突裁决结论标签（知识矛盾裁决单关闭时四选一）
-const DTS_ADJ_LABELS = {
-  agent_should_have_queried: '① 该查没查（责任：Agent）',
-  knowledge_wrong: '② 知识库知识有误（修正/下架）',
-  knowledge_missing: '③ 知识库无相关知识（补充）',
-  vuln_stands: '④ 漏洞成立（默认方向，待改标注）'
-};
+// 无回归关单预设原因 / 冲突裁决结论标签：定义在 lib/config.js（列表页
+// 与详情页共用同一确认流程，避免两处常量分叉）
 
 // 无回归关单对话框：必选/必填关单原因（预设单选 + 自定义文本）。
 // 冲突裁决单（知识证据与人工标注矛盾）走专用裁决对话框——先裁决再关单。
