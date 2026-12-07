@@ -315,14 +315,17 @@ def _fix_rate_snapshot(as_of: datetime | None = None) -> dict:
     return _db_query(_do)
 
 
-def _render_confirmation_section(as_of: datetime | None = None) -> list[str]:
+def _render_confirmation_section(as_of: datetime | None = None,
+                                 current_as_of: datetime | None = None
+                                 ) -> list[str]:
     """近30天结束任务的人工确认率区块（x 报必含内容）。
 
-    确认率带与上期的对比（与误报率同一锚点口径：当前 vs 周期起点，
-    `_task_confirmation_stats(as_of=...)` 滚动窗口，上期任务须
-    fin <= as_of，不能用"未来"任务虚增对比基数）。
+    确认率带与上期的对比（与误报率同一锚点口径，`_task_confirmation_stats`
+    滚动窗口）：当前锚定 `current_as_of`（周期报告=窗口终点，日报=None→现在），
+    上期锚定 `as_of`（周期报告=窗口起点）；任务须 fin <= 各自锚点，
+    不能用"未来"任务虚增基数。
     """
-    tasks = _task_confirmation_stats()
+    tasks = _task_confirmation_stats(as_of=current_as_of)
     total = sum(t["total"] for t in tasks)
     confirmed = sum(t["confirmed"] for t in tasks)
     if total <= 0:
@@ -500,11 +503,14 @@ def render_leader_text(period_label: str, since: datetime, until: datetime,
     按领导的问题链组织：误报率多高（趋势）→ 人工确认率/任务风险 →
     根因是什么 → 修复进展 → 谁欠账。
 
-    prev_as_of：上期对比锚点 = **上一次成功发送报告的时间**（调用方
-    从 notification_log 取）。不能用周期起点——日报的周期起点是今天
-    0 点，滚动 30 天指标在 0 点和当前只差几小时，对比值≈同一份数据
-    （曾误把当天废弃的那版发送当成"上期"）。无历史发送时传 None →
-    显示「上期 暂无数据」。
+    prev_as_of：上期对比锚点。日报 = 上一次成功发送报告的时间（调用方
+    从 notification_log 取；日报周期起点与当前只差几小时，用起点会把
+    当天早上的发送误当"上期"）；周/月报 = 本报告窗口起点（上一次发送
+    可能早于/落在窗口内，用它会把周期变化吞掉显示持平）。无锚点传
+    None → 显示「上期 暂无数据」。
+
+    当前值锚定 until（周期报告=窗口终点，不把窗口后的数据算进本期；
+    日报的 until=构建时刻，行为不变）。
     """
     env = get_env_name()
     env_prefix = f"【{env}】" if env else ""
@@ -514,21 +520,20 @@ def render_leader_text(period_label: str, since: datetime, until: datetime,
         f"🕒 统计窗口：{_fmt_local(since)} ~ {_fmt_local(until)}",
     ]
 
-    # ① 误报率 + 趋势（近30天滚动，本期锚点=现在，
-    #    上期锚点=上次发送时间——真·上期报告的数据）
-    cur_snap = _confirmation_snapshot()
+    # ① 误报率 + 趋势（近30天滚动；本期锚定 until，上期锚定 prev_as_of）
+    cur_snap = _confirmation_snapshot(as_of=until)
     prev_snap = _confirmation_snapshot(as_of=prev_as_of) if prev_as_of else {}
     if cur_snap.get("fpr") is not None:
         lines.append(
-            f"📉 采集项目误报率（近30天）："
+            f"📉 奇美拉平台误报率（近30天）："
             f"{_span(_pct(cur_snap['fpr']), color='#16a34a', bold=True)}"
             f"{_pct_diff(cur_snap['fpr'], prev_snap.get('fpr'))}")
     else:
-        lines.append("📉 采集项目误报率（近30天）：暂无数据")
+        lines.append("📉 奇美拉平台误报率（近30天）：暂无数据")
 
     # ② 人工确认率区块（必含：确认率+上期对比 / 低确认率计数 / 高误报率清单）
     #    上期锚点 = 上次发送时间（同上，真·上期报告口径）
-    lines += _render_confirmation_section(prev_as_of)
+    lines += _render_confirmation_section(prev_as_of, current_as_of=until)
 
     # ③ 总览：修复验证 + 完成评测
     st = _leader_window_stats(since, until)
@@ -574,7 +579,7 @@ def render_leader_text(period_label: str, since: datetime, until: datetime,
     lines.append(line)
     # 问题修复率（累计口径：收敛进度）+ 上期对比（锚点=上次发送时间，
     # 与误报率/确认率同一时点快照口径）。恒定输出，无数据显示暂无数据
-    fix_cur = _fix_rate_snapshot()
+    fix_cur = _fix_rate_snapshot(as_of=until)
     fix_prev = (_fix_rate_snapshot(as_of=prev_as_of)
                 if prev_as_of else {})
     if fix_cur.get("rate") is not None:

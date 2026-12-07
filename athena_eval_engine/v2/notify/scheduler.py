@@ -375,15 +375,18 @@ def run_report(force: bool = False, owner_key: str | None = None,
         log("NOTIFY", f"{label}接收群未配置"
                       f"（notify_report_receiver_{period}），跳过发送")
         return {**owners, "error": "no_receiver"}
-    # 上次成功发送时间：既用于周期级去重，也作为「上期对比」的锚点
-    # （上期 = 上一次报告的数据，不能用周期起点——日报起点与当前只差
-    # 几小时，会把当天早上的发送误当"上期"）。
+    # 上次成功发送时间：用于周期级去重（本周期已发则跳过）。
     prev_sent = last_sent_at(_REPORT_OWNER_KEY, _CHANNEL_REPORT)
     if not force:
         if prev_sent is not None and prev_sent >= period_start:
             log("NOTIFY", f"{label}本周期已发送过，跳过")
             return {**owners, "skipped": owners.get("skipped", 0) + 1,
                     "error": "dedup"}
+    # 「上期对比」锚点：日报=上次实际发送（日报起点与上次发送只差几小时，
+    # 用起点会把当天早上误当上期）；周/月报=**本报告窗口起点**——上一次
+    # 发送可能落在窗口内或早于窗口（如周期刚从日报切到周报时，上次发送是
+    # 12-03），用"上次发送"会把本周的修复/趋势变化吞掉显示持平。
+    prev_as_of = prev_sent if period == "daily" else window_start
 
     # 内容=该报告周期的全量汇总（周报=上周全部、月报=上月全部；
     # 日报=当天全部），不是「上次发送以来的增量」——显式 since/until
@@ -419,7 +422,7 @@ def run_report(force: bool = False, owner_key: str | None = None,
              or datetime.now(timezone.utc).replace(tzinfo=None))
     text = render_leader_text(
         label, window_start, until, get_public_url(),
-        prev_as_of=prev_sent)
+        prev_as_of=prev_as_of)
     ok, detail = xiaoluban.send_message(receiver, text, token=token)
     record_send(
         _REPORT_OWNER_KEY, receiver,
