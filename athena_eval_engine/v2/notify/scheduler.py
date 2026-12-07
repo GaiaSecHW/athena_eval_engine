@@ -175,9 +175,11 @@ def _week_start_utc() -> datetime:
 
 
 def _period_start_utc(period: str) -> datetime:
-    """当前周期起点（Asia/Shanghai → UTC）。
+    """当前周期起点（Asia/Shanghai → UTC）——定期报告的去重锚点。
 
-    定期报告的去重窗口与统计窗口：本周期已发送过则跳过。
+    本周期已发送过则跳过（一周/一月只发一次）。注意：周报/月报的
+    **统计窗口**不是本起点（周期起点当天发送会只剩当天几小时），
+    而是上一个完整周期——窗口推导在 run_report 内单独计算。
 
     日报（daily）窗口=当天 00:00，**向前跨越连续非工作日**——周末/
     节假日不发日报，其数据在下一个工作日的日报中体现（周一窗口=
@@ -320,8 +322,9 @@ def run_report(force: bool = False, owner_key: str | None = None,
 
     - 周期可配置（notify_report_period：daily/weekly/monthly），
       标题按周期（日报/周报/月报）；传 ``period`` 可临时覆盖（手动触发某一期）；
-    - 内容=该周期的全量汇总（日报=当天全部、周报=本周全部、
-      月报=本月全部），显式窗口=周期起点 → 现在，不是增量；
+    - 内容=该报告周期的全量汇总（日报=当天全部；周报=上周全部、
+      月报=上月全部——周期报告在周期起点当天发送，内容是上一个
+      完整周期），显式窗口=窗口起点 → 窗口终点，不是增量；
     - 通道/窗口跟踪独立（xiaoluban-report），周期级去重
       （owner_key=__combined__）：本周期已发送过则跳过（force 可重发）；
     - 全部 owner 空报告时不发送；接收群未配置时不发送。
@@ -337,6 +340,26 @@ def run_report(force: bool = False, owner_key: str | None = None,
         return {"sent": 0, "skipped": 0, "failed": 0, "error": "no_token"}
 
     period_start = _period_start_utc(period)
+
+    # 统计窗口：周/月报在周期起点当天发送（weekday=1 周一 / mday=1 一号），
+    # 此时 period_start 就是今天/本月 1 号——若直接当窗口起点，周报只剩
+    # 当天几小时的数据。期报内容 = **上一个完整周期**：
+    #   周报 = 上周一 00:00 ~ 本周一 00:00（今天恰逢周一时即上周全量）；
+    #   月报 = 上月 1 号 00:00 ~ 本月 1 号 00:00。
+    # 去重锚点仍用 period_start（本周一/本月 1 号）——保证一周/一月只发一次；
+    # 日报窗口不变（当天 00:00 → 现在，用户定稿）。
+    if period == "weekly":
+        window_start = period_start - timedelta(days=7)
+        window_end = period_start
+    elif period == "monthly":
+        this_first = _now_local().date().replace(day=1)
+        prev_first = (this_first - timedelta(days=1)).replace(day=1)
+        window_start = datetime.combine(prev_first, dt_time(0, 0)) \
+            - timedelta(hours=8)
+        window_end = period_start
+    else:
+        window_start = period_start
+        window_end = None  # 日报：窗口终点 = 现在（构建时刻）
 
     # 责任人单（agent/责任方各自接收群，通道 xiaoluban）：
     # 恢复旧日报的按 owner 发送（x 报统一重构时被误删，
@@ -362,12 +385,13 @@ def run_report(force: bool = False, owner_key: str | None = None,
             return {**owners, "skipped": owners.get("skipped", 0) + 1,
                     "error": "dedup"}
 
-    # 内容=该周期的全量汇总（日报=当天全部、周报=本周全部、月报=本月全部），
-    # 不是「上次发送以来的增量」——显式 since 覆盖 build_reports 的
-    # per-owner 增量窗口。
+    # 内容=该报告周期的全量汇总（周报=上周全部、月报=上月全部；
+    # 日报=当天全部），不是「上次发送以来的增量」——显式 since/until
+    # 覆盖 build_reports 的 per-owner 增量窗口。
     reports = build_reports(
         owner_key=None, force=force,
-        since=period_start.isoformat(),
+        since=window_start.isoformat(),
+        until=(window_end.isoformat() if window_end else None),
         channel=_CHANNEL_REPORT).get("agents", [])
     enabled_reports = [r for r in reports if r.get("enabled")]
     # 没数据的 owner 不进汇总消息——判空口径：本周期无评测、无新增
@@ -394,7 +418,7 @@ def run_report(force: bool = False, owner_key: str | None = None,
     until = (_parse_dt(window.get("end"))
              or datetime.now(timezone.utc).replace(tzinfo=None))
     text = render_leader_text(
-        label, period_start, until, get_public_url(),
+        label, window_start, until, get_public_url(),
         prev_as_of=prev_sent)
     ok, detail = xiaoluban.send_message(receiver, text, token=token)
     record_send(
