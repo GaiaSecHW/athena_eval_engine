@@ -875,6 +875,28 @@ MIGRATIONS = [
             "AFTER project_owner",
         ],
     },
+    {
+        "id": "059_report_snapshot",
+        "desc": "日报/周报/月报快照表：按环境+周期固化报告正文与结构化指标，"
+                "供报表看板按周期查询（固定数据，不随之后数据变化）",
+        "sql": [
+            "CREATE TABLE IF NOT EXISTS report_snapshot ("
+            "  id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+            "  env_name VARCHAR(32) NOT NULL DEFAULT '',"
+            "  period_type VARCHAR(16) NOT NULL,"
+            "  period_key VARCHAR(32) NOT NULL,"
+            "  window_start DATETIME NOT NULL,"
+            "  window_end DATETIME NOT NULL,"
+            "  leader_text MEDIUMTEXT NOT NULL,"
+            "  payload JSON NULL,"
+            "  generated_at DATETIME(3) NOT NULL "
+            "    DEFAULT CURRENT_TIMESTAMP(3),"
+            "  UNIQUE KEY uk_report_snapshot "
+            "    (env_name, period_type, period_key),"
+            "  KEY idx_report_snapshot_type (period_type, period_key)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过

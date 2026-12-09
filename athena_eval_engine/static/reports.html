@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>报表看板</title>
+<script>
+(function(){
+  var _p=location.pathname;
+  var _ing=(_p==='/eval'||_p.indexOf('/eval/')===0)?'/eval':'';
+  var _lib=_ing+'/static/lib/';
+  document.write('<link rel="stylesheet" href="'+_lib+'app.css">');
+  document.write('<script src="'+_lib+'config.js"><\/script>');
+  document.write('<script src="'+_lib+'app.js"><\/script>');
+})();
+</script>
+<style>
+.rb-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.rb-tabs{display:inline-flex;background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:4px;gap:4px}
+.rb-tab{border:0;background:transparent;color:var(--sub);font-size:14px;font-weight:600;padding:8px 20px;border-radius:9px;cursor:pointer}
+.rb-tab.active{background:linear-gradient(135deg,#3475eb,#8871e8);color:#fff}
+.rb-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rb-toolbar select{min-width:180px;padding:8px 10px;border:1px solid var(--bd);border-radius:9px;background:var(--panel);color:var(--txt)}
+.rb-meta{font-size:12px;color:var(--sub);margin-bottom:14px;display:flex;gap:18px;flex-wrap:wrap}
+.rb-meta b{color:var(--txt);font-weight:600}
+.rb-kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:16px}
+.rb-kpi{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:14px 10px;text-align:center}
+.rb-kpi .v{font-size:24px;font-weight:800;letter-spacing:-.5px;font-family:'SF Mono',Consolas,monospace}
+.rb-kpi .l{font-size:11px;color:var(--sub);margin-top:4px}
+.rb-kpi .d{font-size:11px;margin-top:3px}
+.rb-body{background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:22px 24px;line-height:2;font-size:14px;white-space:normal;word-break:break-word}
+.rb-empty{padding:48px;text-align:center;color:var(--sub)}
+.rb-hint{font-size:12px;color:var(--sub);margin-top:10px}
+@media(max-width:1100px){.rb-kpis{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:640px){.rb-kpis{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title" onclick="go('/')">奇美拉测评平台</div>
+    <nav>
+      <button class="ghost nav-item" data-route="home" onclick="go('/')">首页</button>
+      <button class="ghost nav-item" data-route="evals" onclick="go('/evals')">评测</button>
+      <button class="ghost nav-item" data-route="dts" onclick="go('/dts')">问题单</button>
+      <button class="ghost nav-item" data-route="report" onclick="go('/report')">平台任务详情</button>
+      <button class="ghost nav-item" data-route="reports" onclick="go('/reports')">报表看板</button>
+      <button class="ghost nav-item" onclick="window.open('/vbench/static/index.html','_blank')">测评数据集</button>
+    </nav>
+    <div class="sp"></div>
+    <button class="ghost" onclick="go('/create')">+ 新建评测</button>
+    <button class="ghost nav-item" id="sys-btn" onclick="go('/system')" style="display:none">系统</button>
+    <button class="ghost" id="theme-btn" onclick="toggleTheme()">🌙</button>
+  </header>
+  <main><div id="view"><div class="page-body">
+    <div class="rb-top">
+      <div class="rb-tabs" id="rb-tabs">
+        <button class="rb-tab active" data-type="daily">日报</button>
+        <button class="rb-tab" data-type="weekly">周报</button>
+        <button class="rb-tab" data-type="monthly">月报</button>
+      </div>
+      <div class="rb-toolbar">
+        <select id="rb-period"></select>
+        <button class="btn" id="rb-open">查看</button>
+        <button class="btn g" id="rb-gen">生成/刷新快照</button>
+      </div>
+    </div>
+    <div class="rb-meta" id="rb-meta"></div>
+    <div class="rb-kpis" id="rb-kpis"></div>
+    <div class="rb-body" id="rb-body"><div class="rb-empty">加载中…</div></div>
+    <div class="rb-hint">从上线日起自动生成：每天 00:10 生成上一日快照，周一生成上一周，每月 1 号生成上一月。快照生成后固定不变；「生成/刷新快照」可手动刷新当前选中周期（不回补上线前的历史）。</div>
+  </div></div></main>
+</div>
+<script>
+renderNav('/reports');
+
+var RB = {type:'daily', key:'', loading:false};
+
+function rbPct(v){ return (v===null||v===undefined)?'—':(Number(v)*100).toFixed(1)+'%'; }
+function rbDiff(cur, prev, higherIsBetter){
+  if(cur===null||cur===undefined||prev===null||prev===undefined) return '';
+  var pp=(Number(cur)-Number(prev))*100;
+  if(Math.abs(pp)<0.05) return '<span style="color:var(--sub)">→ 持平</span>';
+  var up=pp>0;
+  var good=higherIsBetter?up:!up;
+  var color=good?'var(--green)':'var(--red)';
+  return '<span style="color:'+color+'">'+(up?'↑':'↓')+Math.abs(pp).toFixed(1)+'pp</span>';
+}
+function rbKpi(v,l,d,color){
+  return '<div class="rb-kpi"><div class="v"'+(color?' style="color:'+color+'"':'')+'>'+v+'</div>'
+    +'<div class="l">'+l+'</div>'+(d?'<div class="d">'+d+'</div>':'')+'</div>';
+}
+function rbRender(snap){
+  var p=snap.payload||{};
+  var c=p.confirmation||{}, pc=p.prev_confirmation||{};
+  var f=p.fix_rate||{}, pf=p.prev_fix_rate||{};
+  var st=p.leader_stats||{};
+  var closed=Number(st.closed_total||0);
+  var net=Number(st.new_fp||0)+Number(st.new_fn||0)-closed;
+  var netTxt=net>0?('+'+net):String(net);
+  var netColor=net>0?'var(--red)':(net<0?'var(--green)':'var(--sub)');
+  document.getElementById('rb-kpis').innerHTML =
+      rbKpi(rbPct(c.fpr),'奇美拉平台误报率',rbDiff(c.fpr,pc.fpr,false))
+    + rbKpi(rbPct(c.rate),'人工确认率',rbDiff(c.rate,pc.rate,true))
+    + rbKpi(rbPct(f.rate),'问题修复率',rbDiff(f.rate,pf.rate,true))
+    + rbKpi(closed,'本期修复关闭','')
+    + rbKpi(netTxt,'未关闭存量变化',net>0?'增加':(net<0?'减少':'持平'),netColor);
+  document.getElementById('rb-meta').innerHTML =
+      '<span>统计窗口：<b>'+esc(snap.window_start_local||'-')+' ~ '+esc(snap.window_end_local||'-')+'</b></span>'
+    + '<span>周期：<b>'+esc(snap.label||'')+' '+esc(snap.period_key||'')+'</b></span>'
+    + '<span>快照生成：<b>'+esc((snap.generated_at||'').replace('T',' ').slice(0,19)||'-')+'</b></span>'
+    + '<span>环境：<b>'+esc(snap.env_name||'-')+'</b></span>';
+  // 报告正文由平台生成（含受控的 <span> 样式），仅把换行转成 <br>
+  var html=(snap.leader_text||'').replace(/\n/g,'<br>');
+  document.getElementById('rb-body').innerHTML = html || '<div class="rb-empty">该周期暂无报告内容</div>';
+}
+function rbError(msg){
+  document.getElementById('rb-meta').innerHTML='';
+  document.getElementById('rb-kpis').innerHTML='';
+  document.getElementById('rb-body').innerHTML='<div class="rb-empty">'+esc(msg)+'</div>';
+}
+async function rbLoadPeriods(){
+  var sel=document.getElementById('rb-period');
+  sel.innerHTML='<option>加载中…</option>';
+  try{
+    var d=await jget('/api/v2/report-board/periods?period_type='+encodeURIComponent(RB.type));
+    var list=d.periods||[];
+    if(!list.length){ sel.innerHTML='<option value="">暂无周期</option>'; return; }
+    sel.innerHTML=list.map(function(it){
+      return '<option value="'+esc(it.period_key)+'"'+(it.has_snapshot?'':' data-nosnap="1"')+'>'
+        +esc(it.label)+(it.has_snapshot?' ✓':'')+'</option>';
+    }).join('');
+    // 默认选最近的「已生成快照」周期；都没有则选最近周期
+    var pick=list.find(function(it){return it.has_snapshot;})||list[0];
+    RB.key=pick.period_key;
+    sel.value=RB.key;
+    await rbLoadSnapshot(false);
+  }catch(e){ rbError('加载周期失败：'+e.message); }
+}
+async function rbLoadSnapshot(force){
+  if(!RB.key) return;
+  if(RB.loading) return;
+  RB.loading=true;
+  var body=document.getElementById('rb-body');
+  body.innerHTML='<div class="rb-empty">'+(force?'正在生成快照…':'加载中…')+'</div>';
+  try{
+    var snap;
+    if(force){
+      snap=await jpost('/api/v2/report-board/snapshot',{period_type:RB.type,period_key:RB.key,force:true});
+    }else{
+      try{
+        snap=await jget('/api/v2/report-board/snapshot?period_type='+encodeURIComponent(RB.type)+'&period_key='+encodeURIComponent(RB.key));
+      }catch(e){
+        rbError('该周期尚未生成快照。点击「生成/刷新快照」生成固定数据。');
+        return;
+      }
+    }
+    rbRender(snap);
+  }catch(e){ rbError('加载失败：'+e.message); }
+  finally{ RB.loading=false; }
+}
+
+document.getElementById('rb-tabs').addEventListener('click',function(ev){
+  var b=ev.target.closest('.rb-tab'); if(!b) return;
+  document.querySelectorAll('.rb-tab').forEach(function(x){x.classList.remove('active');});
+  b.classList.add('active');
+  RB.type=b.getAttribute('data-type');
+  rbLoadPeriods();
+});
+document.getElementById('rb-period').addEventListener('change',function(){
+  RB.key=this.value; rbLoadSnapshot(false);
+});
+document.getElementById('rb-open').addEventListener('click',function(){ rbLoadSnapshot(false); });
+document.getElementById('rb-gen').addEventListener('click',function(){ rbLoadSnapshot(true); });
+
+rbLoadPeriods();
+</script>
+</body>
+</html>

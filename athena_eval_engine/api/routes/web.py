@@ -83,6 +83,12 @@ def report_page():
     return _page("report.html")
 
 
+@router.get("/reports", response_class=HTMLResponse)
+def reports_board_page():
+    """报表看板：日报/周报/月报按周期查询固定快照。"""
+    return _page("reports.html")
+
+
 _TERMINAL_STATUSES = (
     "COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED",
     "CANCELLED", "CANCEL_REQUESTED", "CANCELLING",

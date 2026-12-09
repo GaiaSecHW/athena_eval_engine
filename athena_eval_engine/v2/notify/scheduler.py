@@ -37,6 +37,7 @@ _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 _last_run_date: str | None = None   # 兼容保留（旧日报机制已并入 x 报）
 _report_try_date: str | None = None
+_snapshot_try_date: str | None = None  # 报表快照：每天只自动生成一次
 _lock = threading.Lock()
 _running = False
 _run_guard = threading.Lock()
@@ -434,6 +435,9 @@ def run_report(force: bool = False, owner_key: str | None = None,
     )
     if ok:
         log("NOTIFY", f"{label}发送成功 -> {receiver}")
+        # 发送成功后固化快照，供报表看板按周期查询固定数据
+        from .report_snapshot import save_from_send
+        save_from_send(period, window_start, until, text)
         return {"sent": owners.get("sent", 0) + 1,
                 "skipped": owners.get("skipped", 0),
                 "failed": owners.get("failed", 0)}
@@ -474,14 +478,31 @@ def schedule_loop(stop_event: threading.Event | None = None) -> None:
     Python 会把它当局部变量，首次读取就抛 UnboundLocalError，定时线程
     直接退出。
     """
-    global _report_try_date
+    global _report_try_date, _snapshot_try_date
     log("NOTIFY", "定期报告定时线程启动（x 报=日报/周报/月报，周期可配置）")
+    # 记录快照启用日（上线日）：只从这天起生成/展示周期，不回补历史
+    try:
+        from .report_snapshot import ensure_since
+        ensure_since()
+    except Exception as e:
+        log("NOTIFY", f"报表快照启用日记录失败: {e}")
     while True:
         if stop_event is not None and stop_event.is_set():
             log("NOTIFY", "定期报告定时线程停止")
             return
         now = _now_local()
         today = now.strftime("%Y-%m-%d")
+        # 报表快照：每天 00:10 之后生成已结束周期的快照（日=昨天；周一=上周；
+        # 1 号=上月）。用 >= 做启动补跑（重启错过 00:10 也能补），
+        # _snapshot_try_date 保证每天只尝试一次；已结束周期强制重算，
+        # 覆盖之前可能生成过的「未结束」部分快照。
+        if now.strftime("%H:%M") >= "00:10" and _snapshot_try_date != today:
+            _snapshot_try_date = today
+            try:
+                from .report_snapshot import generate_due_snapshots
+                generate_due_snapshots(now)
+            except Exception as e:
+                log("NOTIFY", f"报表快照自动生成异常: {e}")
         # 到达配置周期触发日（含）之后的每个工作日、且本周期尚未发送过
         # （周期级去重兜底），在配置时间那一分钟触发一次；配置日遇节假日
         # 自然顺延到下一个工作日补发。_report_try_date 保证每天只尝试一次。
