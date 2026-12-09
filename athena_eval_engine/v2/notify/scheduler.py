@@ -26,9 +26,9 @@ from .daily_report import (
     get_public_url,
     last_sent_at,
     record_send,
-    render_leader_text,
     render_text,
 )
+from .report_templates import render_period_text
 from ..infra.db_utils import db_query as _db_query
 from ..infra.log_util import log
 
@@ -182,19 +182,12 @@ def _period_start_utc(period: str) -> datetime:
     **统计窗口**不是本起点（周期起点当天发送会只剩当天几小时），
     而是上一个完整周期——窗口推导在 run_report 内单独计算。
 
-    日报（daily）窗口=当天 00:00，**向前跨越连续非工作日**——周末/
-    节假日不发日报，其数据在下一个工作日的日报中体现（周一窗口=
-    周六 00:00 起，覆盖整个周末），不丢通知也不依赖增量窗口。
+    日报去重锚点=今天 00:00（每天只发一次）；统计窗口在 run_report 内
+    单独取「昨天 00:00 ~ 昨天 23:59:59」。
     """
     local = _now_local()
     if period == "daily":
-        d = local.date()
-        # 向前跨过连续非工作日（含周末/节假日），最多回看 60 天防死循环
-        for _ in range(60):
-            if is_workday(d - timedelta(days=1)):
-                break
-            d = d - timedelta(days=1)
-        start_local = datetime.combine(d, dt_time(0, 0))
+        start_local = datetime.combine(local.date(), dt_time(0, 0))
     elif period == "monthly":
         start_local = datetime.combine(local.date().replace(day=1), dt_time(0, 0))
     else:
@@ -323,9 +316,9 @@ def run_report(force: bool = False, owner_key: str | None = None,
 
     - 周期可配置（notify_report_period：daily/weekly/monthly），
       标题按周期（日报/周报/月报）；传 ``period`` 可临时覆盖（手动触发某一期）；
-    - 内容=该报告周期的全量汇总（日报=当天全部；周报=上周全部、
-      月报=上月全部——周期报告在周期起点当天发送，内容是上一个
-      完整周期），显式窗口=窗口起点 → 窗口终点，不是增量；
+    - 内容=该报告周期的全量汇总（日报=昨天 00:00~23:59；周报=上周一
+      00:00~上周日 23:59；月报=上月 1 号 00:00~最后一天 23:59），
+      显式窗口=窗口起点 → 窗口终点（含最后一天 23:59:59），不是增量；
     - 通道/窗口跟踪独立（xiaoluban-report），周期级去重
       （owner_key=__combined__）：本周期已发送过则跳过（force 可重发）；
     - 全部 owner 空报告时不发送；接收群未配置时不发送。
@@ -342,25 +335,25 @@ def run_report(force: bool = False, owner_key: str | None = None,
 
     period_start = _period_start_utc(period)
 
-    # 统计窗口：周/月报在周期起点当天发送（weekday=1 周一 / mday=1 一号），
-    # 此时 period_start 就是今天/本月 1 号——若直接当窗口起点，周报只剩
-    # 当天几小时的数据。期报内容 = **上一个完整周期**：
-    #   周报 = 上周一 00:00 ~ 本周一 00:00（今天恰逢周一时即上周全量）；
-    #   月报 = 上月 1 号 00:00 ~ 本月 1 号 00:00。
-    # 去重锚点仍用 period_start（本周一/本月 1 号）——保证一周/一月只发一次；
-    # 日报窗口不变（当天 00:00 → 现在，用户定稿）。
+    # 统计窗口（用户定稿：按完整自然周期，终点含最后一天 23:59:59）：
+    #   日报 = 昨天 00:00 ~ 昨天 23:59:59（发送时统计上一个完整自然日）；
+    #   周报 = 上周一 00:00 ~ 上周日 23:59:59；
+    #   月报 = 上月 1 号 00:00 ~ 上月最后一天 23:59:59。
+    # 去重锚点仍用 period_start（本周一/本月 1 号/今天）——保证一个周期只发一次。
     if period == "weekly":
         window_start = period_start - timedelta(days=7)
-        window_end = period_start
+        window_end = period_start - timedelta(microseconds=1)
     elif period == "monthly":
         this_first = _now_local().date().replace(day=1)
         prev_first = (this_first - timedelta(days=1)).replace(day=1)
         window_start = datetime.combine(prev_first, dt_time(0, 0)) \
             - timedelta(hours=8)
-        window_end = period_start
+        window_end = period_start - timedelta(microseconds=1)
     else:
-        window_start = period_start
-        window_end = None  # 日报：窗口终点 = 现在（构建时刻）
+        yesterday = _now_local().date() - timedelta(days=1)
+        window_start = datetime.combine(yesterday, dt_time(0, 0)) \
+            - timedelta(hours=8)
+        window_end = window_start + timedelta(days=1) - timedelta(microseconds=1)
 
     # 责任人单（agent/责任方各自接收群，通道 xiaoluban）：
     # 恢复旧日报的按 owner 发送（x 报统一重构时被误删，
@@ -389,9 +382,9 @@ def run_report(force: bool = False, owner_key: str | None = None,
     # 12-03），用"上次发送"会把本周的修复/趋势变化吞掉显示持平。
     prev_as_of = prev_sent if period == "daily" else window_start
 
-    # 内容=该报告周期的全量汇总（周报=上周全部、月报=上月全部；
-    # 日报=当天全部），不是「上次发送以来的增量」——显式 since/until
-    # 覆盖 build_reports 的 per-owner 增量窗口。
+    # 内容=该报告周期的全量汇总（周报=上周、月报=上月、日报=昨天），
+    # 不是「上次发送以来的增量」——显式 since/until 覆盖 build_reports
+    # 的 per-owner 增量窗口。
     reports = build_reports(
         owner_key=None, force=force,
         since=window_start.isoformat(),
@@ -421,8 +414,8 @@ def run_report(force: bool = False, owner_key: str | None = None,
     window = non_empty_reports[0].get("window") or {}
     until = (_parse_dt(window.get("end"))
              or datetime.now(timezone.utc).replace(tzinfo=None))
-    text = render_leader_text(
-        label, window_start, until, get_public_url(),
+    text = render_period_text(
+        period, window_start, until, get_public_url(),
         prev_as_of=prev_as_of)
     ok, detail = xiaoluban.send_message(receiver, text, token=token)
     record_send(

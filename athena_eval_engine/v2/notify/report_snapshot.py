@@ -27,8 +27,8 @@ from .daily_report import (
     _leader_window_stats,
     get_env_name,
     get_public_url,
-    render_leader_text,
 )
+from .report_templates import render_period_text
 from ..infra.db_utils import db_query as _db_query
 from ..infra.log_util import log
 
@@ -107,7 +107,9 @@ def parse_period_key(period_type: str, period_key: str) -> tuple[datetime, datet
         raise ValueError(f"invalid period_type: {period_type}")
 
     start_utc = _local_to_utc(start_local)
-    end_utc = _local_to_utc(end_local)
+    # 窗口终点取自然周期最后一天的 23:59:59（含），而不是下周期 00:00；
+    # 所有统计 SQL 都是 <= until，这样不会把下周期 00:00 的记录算进来。
+    end_utc = _local_to_utc(end_local) - timedelta(microseconds=1)
     if end_utc > now_utc:
         end_utc = now_utc
     return start_utc, end_utc
@@ -321,8 +323,8 @@ def generate_snapshot(period_type: str, period_key: str,
         prev_as_of = window_start
 
     label = LABELS.get(period_type, period_type)
-    text = render_leader_text(
-        label, window_start, window_end, get_public_url(),
+    text = render_period_text(
+        period_type, window_start, window_end, get_public_url(),
         prev_as_of=prev_as_of)
     payload = {
         "window": {"start": _iso(window_start), "end": _iso(window_end)},

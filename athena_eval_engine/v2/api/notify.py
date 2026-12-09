@@ -408,11 +408,32 @@ def preview(owner_key: str | None = None):
     """
     try:
         config = scheduler.get_report_config()
-        period_start = scheduler._period_start_utc(config["period"])
-        label = scheduler._period_label(config["period"])
+        period = config["period"]
+        period_start = scheduler._period_start_utc(period)
+        label = scheduler._period_label(period)
+        # 与 run_report 同口径：完整自然周期，终点含最后一天 23:59:59
+        from datetime import timedelta
+        if period == "weekly":
+            preview_start = period_start - timedelta(days=7)
+            preview_end = period_start - timedelta(microseconds=1)
+        elif period == "monthly":
+            this_first = scheduler._now_local().date().replace(day=1)
+            prev_first = (this_first - timedelta(days=1)).replace(day=1)
+            from datetime import datetime as _dt, time as _time
+            preview_start = _dt.combine(prev_first, _time(0, 0)) \
+                - timedelta(hours=8)
+            preview_end = period_start - timedelta(microseconds=1)
+        else:
+            yesterday = scheduler._now_local().date() - timedelta(days=1)
+            from datetime import datetime as _dt, time as _time
+            preview_start = _dt.combine(yesterday, _time(0, 0)) \
+                - timedelta(hours=8)
+            preview_end = preview_start + timedelta(days=1) \
+                - timedelta(microseconds=1)
         if not owner_key:
             reports = build_reports(
-                force=True, since=period_start.isoformat(),
+                force=True, since=preview_start.isoformat(),
+                until=(preview_end.isoformat() if preview_end else None),
                 channel="xiaoluban-report").get("agents", [])
             enabled = [r for r in reports if r.get("enabled")]
 
@@ -428,23 +449,24 @@ def preview(owner_key: str | None = None):
             non_empty = [r for r in enabled if not _no_data(r)]
             empty = not non_empty
             from datetime import datetime, timezone
-            until = datetime.now(timezone.utc).replace(tzinfo=None)
-            from ..notify.daily_report import (
-                get_public_url, render_leader_text)
+            until = preview_end or datetime.now(timezone.utc).replace(tzinfo=None)
+            from ..notify.daily_report import get_public_url
+            from ..notify.report_templates import render_period_text
             return {
                 "mode": "combined",
-                "period": config["period"],
+                "period": period,
                 "receiver": (config.get("receivers") or {}).get(
-                    config["period"], ""),
+                    period, ""),
                 "empty": empty,
                 "window": (non_empty[0].get("window")
                            if non_empty else None),
-                "text": render_leader_text(
-                    label, period_start, until, get_public_url(),
-                    # 上期锚点=上次实际发送时间（与 run_report 同口径）
-                    prev_as_of=scheduler.last_sent_at(
+                "text": render_period_text(
+                    period, preview_start, until, get_public_url(),
+                    # 上期锚点：日报=上次发送；周/月报=窗口起点
+                    prev_as_of=(scheduler.last_sent_at(
                         scheduler._REPORT_OWNER_KEY,
-                        scheduler._CHANNEL_REPORT)),
+                        scheduler._CHANNEL_REPORT)
+                        if period == "daily" else preview_start)),
             }
         reports = build_reports(owner_key=owner_key, force=True).get("agents", [])
         previews = []
