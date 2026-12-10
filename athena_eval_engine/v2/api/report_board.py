@@ -8,6 +8,9 @@
       读取单个快照（固定数据）
 - POST /api/v2/report-board/snapshot
       按周期生成/刷新快照（force=true 覆盖已存在的）
+- GET  /api/v2/report-board/trends?months=6&top=20&department=&page=1
+      问题趋势：部门 + 项目 + 月的误报率 / 平均每任务漏洞数
+      （department 按首层部门名过滤；top/page 按项目分页）
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..notify import report_snapshot
+from ..notify.report_trends import build_issue_trends
 
 router = APIRouter(prefix="/api/v2/report-board", tags=["report-board"])
 
@@ -64,6 +68,22 @@ def get_snapshot(period_type: str = "daily", period_key: str = ""):
     if not snap:
         raise HTTPException(status_code=404, detail="snapshot not found")
     return snap
+
+
+@router.get("/trends")
+def issue_trends(months: int = 6, top: int = 20,
+                 department: str = "", page: int = 1):
+    """问题趋势：部门 + 项目 + 月的误报率 / 平均每任务漏洞数。
+
+    ``department`` 按首层部门名过滤，空则返回全部部门；
+    ``top`` 为每页项目数，``page`` 为页码（项目按漏洞量降序分页）。
+    """
+    try:
+        return build_issue_trends(
+            months=months, top=top, department=department, page=page)
+    except Exception as e:
+        raise HTTPException(status_code=500,
+                            detail=f"问题趋势统计失败: {e}")
 
 
 @router.post("/snapshot")

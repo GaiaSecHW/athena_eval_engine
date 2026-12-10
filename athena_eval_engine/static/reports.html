@@ -31,6 +31,23 @@
 .rb-body{background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:22px 24px;line-height:2;font-size:14px;white-space:normal;word-break:break-word}
 .rb-empty{padding:48px;text-align:center;color:var(--sub)}
 .rb-hint{font-size:12px;color:var(--sub);margin-top:10px}
+.rb-trend{margin-top:26px}
+.rb-trend-head{display:flex;align-items:baseline;gap:14px;margin-bottom:12px}
+.rb-trend-head h3{font-size:16px;margin:0}
+.rb-trend-dept{margin-left:auto;padding:6px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--panel);color:var(--text);font-size:13px}
+.rb-trend-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:10px;font-size:12px;color:var(--sub)}
+.rb-trend-pager button{padding:5px 12px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--text);font-size:12px;cursor:pointer}
+.rb-trend-pager button:disabled{opacity:.4;cursor:default}
+.rb-trend-block{background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:14px 16px;min-width:0}
+.rb-trend-title{font-weight:700;font-size:14px;margin-bottom:10px}
+.rb-trend-scroll{overflow-x:auto}
+.rb-trend td,.rb-trend th{text-align:center;padding:7px 8px;font-size:12px;white-space:nowrap}
+.rb-trend td.name,.rb-trend th.name{text-align:left;max-width:190px;overflow:hidden;text-overflow:ellipsis}
+.rb-trend td[colspan],.rb-trend td[rowspan]{vertical-align:top}
+.rb-trend td.metric{text-align:left;font-weight:600;color:var(--sub)}
+.rb-cell-green{background:rgba(22,163,74,.12);color:var(--green)}
+.rb-cell-amber{background:rgba(217,119,6,.14);color:var(--amber)}
+.rb-cell-red{background:rgba(220,38,38,.12);color:var(--red)}
 @media(max-width:1100px){.rb-kpis{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:640px){.rb-kpis{grid-template-columns:repeat(2,1fr)}}
 </style>
@@ -53,11 +70,13 @@
     <button class="ghost" id="theme-btn" onclick="toggleTheme()">🌙</button>
   </header>
   <main><div id="view"><div class="page-body">
+    <div id="rb-report-pane">
     <div class="rb-top">
       <div class="rb-tabs" id="rb-tabs">
         <button class="rb-tab active" data-type="daily">日报</button>
         <button class="rb-tab" data-type="weekly">周报</button>
         <button class="rb-tab" data-type="monthly">月报</button>
+        <button class="rb-tab" data-type="trend">问题趋势</button>
       </div>
       <div class="rb-toolbar">
         <select id="rb-period"></select>
@@ -69,12 +88,26 @@
     <div class="rb-kpis" id="rb-kpis"></div>
     <div class="rb-body" id="rb-body"><div class="rb-empty">加载中…</div></div>
     <div class="rb-hint">从上线日起自动生成：每天 00:10 生成上一日快照，周一生成上一周，每月 1 号生成上一月。快照生成后固定不变；「生成/刷新快照」可手动刷新当前选中周期（不回补上线前的历史）。</div>
+    </div>
+
+    <div class="rb-trend" id="rb-trend-pane" style="display:none">
+      <div class="rb-trend-head">
+        <h3>📈 问题趋势分析</h3>
+        <span style="font-size:12px;color:var(--sub)">近 6 个完整月 · 部门（首层）+ 项目 + 月 · 任务结束时间口径 · 仅展示有任务且项目汇总发现问题数 &gt; 0、人工确认数 &gt; 0 的项目</span>
+        <select id="rb-trend-dept" class="rb-trend-dept"></select>
+      </div>
+      <div class="rb-trend-block">
+        <div class="rb-trend-title">部门 · 项目 · 月度误报率与平均每任务漏洞数</div>
+        <div class="rb-trend-scroll"><table id="rb-trend-table"><tr><td>加载中…</td></tr></table></div>
+        <div class="rb-trend-pager" id="rb-trend-pager"></div>
+      </div>
+    </div>
   </div></div></main>
 </div>
 <script>
 renderNav('/reports');
 
-var RB = {type:'daily', key:'', loading:false};
+var RB = {type:'daily', key:'', loading:false, trendLoaded:false};
 
 function rbPct(v){ return (v===null||v===undefined)?'—':(Number(v)*100).toFixed(1)+'%'; }
 function rbDiff(cur, prev, higherIsBetter){
@@ -164,7 +197,18 @@ document.getElementById('rb-tabs').addEventListener('click',function(ev){
   var b=ev.target.closest('.rb-tab'); if(!b) return;
   document.querySelectorAll('.rb-tab').forEach(function(x){x.classList.remove('active');});
   b.classList.add('active');
-  RB.type=b.getAttribute('data-type');
+  var type=b.getAttribute('data-type');
+  var reportPane=document.getElementById('rb-report-pane');
+  var trendPane=document.getElementById('rb-trend-pane');
+  if(type==='trend'){
+    reportPane.style.display='none';
+    trendPane.style.display='';
+    if(!RB.trendLoaded){ RB.trendLoaded=true; rbLoadTrends(); }
+    return;
+  }
+  trendPane.style.display='none';
+  reportPane.style.display='';
+  RB.type=type;
   rbLoadPeriods();
 });
 document.getElementById('rb-period').addEventListener('change',function(){
@@ -172,6 +216,101 @@ document.getElementById('rb-period').addEventListener('change',function(){
 });
 document.getElementById('rb-open').addEventListener('click',function(){ rbLoadSnapshot(false); });
 document.getElementById('rb-gen').addEventListener('click',function(){ rbLoadSnapshot(true); });
+document.getElementById('rb-trend-dept').addEventListener('change',function(){ rbLoadTrends(this.value,1); });
+
+// ── 问题趋势分析（部门 + 项目为行，月份为列，指标分行为 2 行）──
+function rbTrendPctCell(v){
+  if(v===null||v===undefined) return '<td style="color:var(--sub)">—</td>';
+  var p=Number(v)*100;
+  var cls=p>=30?'rb-cell-red':(p>=15?'rb-cell-amber':'rb-cell-green');
+  return '<td class="'+cls+'">'+p.toFixed(1)+'%</td>';
+}
+function rbTrendNumCell(v, tip){
+  var attr=tip?' title="'+esc(tip)+'"':'';
+  if(v===null||v===undefined) return '<td'+attr+' style="color:var(--sub)">—</td>';
+  return '<td'+attr+'>'+Number(v).toFixed(1)+'</td>';
+}
+function rbTrendGroups(rows){
+  var order=[], index={};
+  rows.forEach(function(r){
+    var key=(r.department_name||'')+'|'+(r.project_id||'');
+    if(!index[key]){
+      index[key]={department_name:r.department_name, project_name:r.project_name,
+                  project_id:r.project_id, months:{}};
+      order.push(key);
+    }
+    index[key].months[r.month]=r;
+  });
+  return order.map(function(k){ return index[k]; });
+}
+var RB_TREND_DEPT='内部网络安全实验室';
+var RB_TREND_PAGE=1;
+async function rbLoadTrends(dept, page){
+  var el=document.getElementById('rb-trend-table');
+  if(typeof dept!=='string') dept=RB_TREND_DEPT;
+  var p=Number(page);
+  if(!p||p<1) p=1;
+  RB_TREND_DEPT=dept; RB_TREND_PAGE=p;
+  try{
+    var url='/api/v2/report-board/trends?months=6&top=20&page='+p;
+    if(dept) url+='&department='+encodeURIComponent(dept);
+    var d=await jget(url);
+    var rows=d.rows||[], months=d.months||[];
+    var list=(d.departments||[]).slice();
+    if(dept && list.indexOf(dept)<0) list.unshift(dept);
+    var sel=document.getElementById('rb-trend-dept');
+    sel.innerHTML='<option value="">全部部门</option>'
+      +list.map(function(x){
+        return '<option value="'+esc(x)+'">'+esc(x)+'</option>';
+      }).join('');
+    sel.value=dept;
+    var cur=d.page||p, pages=d.pages||0, total=d.total_projects||0;
+    RB_TREND_PAGE=cur;
+    var pager=document.getElementById('rb-trend-pager');
+    pager.innerHTML='共 '+total+' 个项目 · 第 '+cur+' / '+(pages||1)+' 页'
+      +'<button id="rb-trend-prev"'+(cur<=1?' disabled':'')+'>上一页</button>'
+      +'<button id="rb-trend-next"'+(cur>=pages?' disabled':'')+'>下一页</button>';
+    document.getElementById('rb-trend-prev').onclick=function(){
+      rbLoadTrends(RB_TREND_DEPT,RB_TREND_PAGE-1); };
+    document.getElementById('rb-trend-next').onclick=function(){
+      rbLoadTrends(RB_TREND_DEPT,RB_TREND_PAGE+1); };
+    if(!rows.length){
+      el.innerHTML='<tr><td style="color:var(--sub)">近 6 个完整月暂无符合口径的数据</td></tr>';
+      return;
+    }
+    var html='<thead><tr><th class="name">部门（首层）</th>'
+      +'<th class="name">项目名称</th><th class="metric">指标</th>'
+      +months.map(function(m){return '<th>'+esc(m)+'</th>';}).join('')
+      +'</tr></thead><tbody>';
+    rbTrendGroups(rows).forEach(function(g){
+      var dept='<td class="name" rowspan="2">'
+        +esc(g.department_name||'未标注部门')+'</td>';
+      var proj='<td class="name" rowspan="2" title="'
+        +esc((g.project_name||'')+(g.project_id?' ('+g.project_id+')':''))+'">'
+        +'<div>'+esc(g.project_name||'-')+'</div>'
+        +(g.project_id?'<div style="font-size:10px;color:var(--sub)">'+esc(g.project_id)+'</div>':'')
+        +'</td>';
+      var row=function(first, label, key, cell){
+        return '<tr>'+(first?dept+proj:'')+'<td class="metric">'+label+'</td>'
+          +months.map(function(m){
+            var r=g.months[m]; return cell(r?r[key]:null, r);
+          }).join('')+'</tr>';
+        };
+      html+=row(true,'误报率','fpr',rbTrendPctCell);
+      html+=row(false,'平均每任务漏洞数','avg_confirmed_vuln_per_task',
+        function(v, r){
+          return rbTrendNumCell(v, r && r.task_count != null
+            ? '任务数 '+r.task_count : '');
+        });
+    });
+    html+='</tbody>';
+    el.innerHTML=html;
+  }catch(e){
+    el.innerHTML='<tr><td>加载失败：'+esc(e.message)+'</td></tr>';
+    var pager=document.getElementById('rb-trend-pager');
+    if(pager) pager.innerHTML='';
+  }
+}
 
 rbLoadPeriods();
 </script>

@@ -141,6 +141,9 @@ def _task_aggregate(since: datetime, until: datetime) -> dict:
     for pid, tid, total, vuln, nonvuln, fp, finished in _db_query(_do):
         if int(total or 0) <= 0:
             continue
+        # 项目纳入口径：发现问题数 > 0 且人工确认数 > 0
+        if (int(vuln or 0) + int(nonvuln or 0) + int(fp or 0)) <= 0:
+            continue
         try:
             fin = _parse_dt(finished)
         except (TypeError, ValueError):
