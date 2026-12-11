@@ -97,6 +97,7 @@ _SUMMARY_COLS = (
     "evaluation_id", "eval_mode", "tp_count", "fp_count", "fn_count", "tn_count",
     "recall_rate", "precision_rate", "fpr_rate",
     "agent_outcomes", "breakpoint_distribution",
+    "project_id", "task_id", "annotation_stats",
 )
 
 
@@ -122,6 +123,9 @@ def _normalize_summary(row: dict) -> dict:
         "tn": int(row.get("tn_count") or 0),
         "agent_outcomes": _json_obj(row.get("agent_outcomes")),
         "breakpoint_distribution": _json_obj(row.get("breakpoint_distribution")),
+        "project_id": row.get("project_id") or "",
+        "task_id": row.get("task_id") or "",
+        "annotation_stats": _json_obj(row.get("annotation_stats")),
     }
 
 
@@ -150,13 +154,83 @@ def _load_summaries(eids: list[str]) -> dict[str, dict]:
     missing = [eid for eid in eids if eid not in out]
     if missing:
         out.update(_backfill_summaries(missing))
+    # 存量评测补 annotation_stats（每个进程只尝试一次；只更新该列，
+    # 不覆盖已有的计数指标）
+    global _annotation_backfill_attempted
+    need_stats = [eid for eid in eids
+                  if eid in out and not (out[eid].get("annotation_stats") or {})]
+    if need_stats and not _annotation_backfill_attempted:
+        _annotation_backfill_attempted = True
+        try:
+            _backfill_annotation_stats(need_stats, out)
+        except Exception as e:
+            log("DASHBOARD", f"回填 annotation_stats 失败: {e}")
     return out
+
+
+_annotation_backfill_attempted = False
+
+
+def _backfill_annotation_stats(eids: list[str], out: dict[str, dict]) -> None:
+    """从 INGESTING 调试文件回填存量评测的人工确认标注完整度。"""
+    from ..lifecycle.root_cause_analyzer import build_annotation_stats
+
+    def _read_one(eid: str):
+        path = os.path.join(REPORTS_DIR, f"{eid}_debug_ingesting.json")
+        if not os.path.isfile(path):
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                ing = json.load(f) or {}
+            project_id = task_id = ""
+            for e in (ing.get("entries") or []):
+                if not project_id and e.get("project_id"):
+                    project_id = str(e.get("project_id"))
+                if not task_id and e.get("task_id"):
+                    task_id = str(e.get("task_id"))
+                if project_id and task_id:
+                    break
+            cases = ((ing.get("baseline") or {}).get("cases") or [])
+            cd = {str(c.get("case_id")): c
+                  for c in cases if c.get("case_id")}
+            stats = build_annotation_stats(cd) if cd else {}
+            return eid, project_id, task_id, stats
+        except Exception as e:
+            log("DASHBOARD", f"读取 INGESTING 调试文件失败 {eid}: {e}")
+            return None
+
+    rows = []
+    for item in _parallel_map(_read_one, eids):
+        if not item:
+            continue
+        eid, project_id, task_id, stats = item
+        if not stats:
+            continue
+        out[eid]["annotation_stats"] = stats
+        out[eid]["project_id"] = project_id
+        out[eid]["task_id"] = task_id
+        rows.append((project_id, task_id,
+                     json.dumps(stats, ensure_ascii=False), eid))
+    if not rows:
+        return
+
+    def _write(cur):
+        cur.executemany(
+            "UPDATE evaluation_summary "
+            "SET project_id=%s, task_id=%s, annotation_stats=%s "
+            "WHERE evaluation_id=%s",
+            rows,
+        )
+    _db_query(_write)
+    log("DASHBOARD", f"回填 annotation_stats {len(rows)} 个评测")
 
 
 def _backfill_summaries(eids: list[str], persist: bool = True) -> dict[str, dict]:
     """旧评测（FINALIZE 之前完成）没有索引行：读一次报告文件并回写。"""
     def _read_one(eid: str):
         mode = _eval_mode_of(eid) or "unknown"
+        project_id = task_id = ""
+        annotation_stats: dict = {}
 
         rp: dict = {}
         base_path = os.path.join(REPORTS_DIR, f"{eid}.json")
@@ -189,14 +263,39 @@ def _backfill_summaries(eids: list[str], persist: bool = True) -> dict[str, dict
             except Exception:
                 bp = {}
 
-        return eid, mode, rp, agent_outcomes, bp
+        # 人工确认标注完整度 + 项目/任务：从 INGESTING 调试文件回填
+        ing_path = os.path.join(REPORTS_DIR, f"{eid}_debug_ingesting.json")
+        if os.path.isfile(ing_path):
+            try:
+                with open(ing_path, "r", encoding="utf-8") as f:
+                    ing = json.load(f) or {}
+                for e in (ing.get("entries") or []):
+                    if not project_id and e.get("project_id"):
+                        project_id = str(e.get("project_id"))
+                    if not task_id and e.get("task_id"):
+                        task_id = str(e.get("task_id"))
+                    if project_id and task_id:
+                        break
+                cases = ((ing.get("baseline") or {}).get("cases") or [])
+                cd = {str(c.get("case_id")): c
+                      for c in cases if c.get("case_id")}
+                if cd:
+                    from ..lifecycle.root_cause_analyzer import (
+                        build_annotation_stats)
+                    annotation_stats = build_annotation_stats(cd)
+            except Exception as e:
+                log("DASHBOARD", f"回填人工确认标注统计失败 {eid}: {e}")
+
+        return (eid, mode, rp, agent_outcomes, bp,
+                project_id, task_id, annotation_stats)
 
     out: dict[str, dict] = {}
     upserts: list[tuple] = []
     for item in _parallel_map(_read_one, eids):
         if not item:
             continue
-        eid, mode, rp, agent_outcomes, bp = item
+        (eid, mode, rp, agent_outcomes, bp,
+         project_id, task_id, annotation_stats) = item
         out[eid] = {
             "eval_mode": mode,
             "tp": int(rp.get("tp_count") or 0),
@@ -205,6 +304,9 @@ def _backfill_summaries(eids: list[str], persist: bool = True) -> dict[str, dict
             "tn": int(rp.get("tn_count") or 0),
             "agent_outcomes": agent_outcomes,
             "breakpoint_distribution": bp,
+            "project_id": project_id,
+            "task_id": task_id,
+            "annotation_stats": annotation_stats,
         }
         upserts.append((
             eid, mode,
@@ -212,6 +314,8 @@ def _backfill_summaries(eids: list[str], persist: bool = True) -> dict[str, dict
             rp.get("recall_rate"), rp.get("precision_rate"), rp.get("fpr_rate"),
             json.dumps(agent_outcomes, ensure_ascii=False),
             json.dumps(bp, ensure_ascii=False),
+            project_id, task_id,
+            json.dumps(annotation_stats, ensure_ascii=False),
         ))
 
     if upserts and persist:
@@ -220,15 +324,17 @@ def _backfill_summaries(eids: list[str], persist: bool = True) -> dict[str, dict
                 "INSERT INTO evaluation_summary "
                 "(evaluation_id, eval_mode, tp_count, fp_count, fn_count, tn_count, "
                 " recall_rate, precision_rate, fpr_rate, agent_outcomes, "
-                " breakpoint_distribution) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                " breakpoint_distribution, project_id, task_id, annotation_stats) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE "
                 "eval_mode=VALUES(eval_mode), tp_count=VALUES(tp_count), "
                 "fp_count=VALUES(fp_count), fn_count=VALUES(fn_count), "
                 "tn_count=VALUES(tn_count), recall_rate=VALUES(recall_rate), "
                 "precision_rate=VALUES(precision_rate), fpr_rate=VALUES(fpr_rate), "
                 "agent_outcomes=VALUES(agent_outcomes), "
-                "breakpoint_distribution=VALUES(breakpoint_distribution)",
+                "breakpoint_distribution=VALUES(breakpoint_distribution), "
+                "project_id=VALUES(project_id), task_id=VALUES(task_id), "
+                "annotation_stats=VALUES(annotation_stats)",
                 upserts,
             )
         try:
@@ -362,6 +468,57 @@ def _aggregate_agent_fpr(summaries: dict[str, dict]) -> dict:
             a["fp"] += fp
             a["fn"] += fn
     return grouped
+
+
+def _aggregate_annotation_analysis(summaries: dict[str, dict]) -> dict:
+    """人工确认标注完整度（首页「人工确认分析」）。
+
+    同一任务可能被多次评测，按 (project_id, task_id) 去重、取最新评测，
+    避免重复计数。只有填写了具体原因（下拉之外的扩展信息）的误报，
+    才进入根因分析；这里展示整体标注质量和缺失率。
+
+    Returns:
+        {"total", "with_extension", "dropdown_only", "missing_rate",
+         "task_count", "by_reason": {reason: {total, with_extension,
+                                              dropdown_only}}}
+    """
+    latest: dict[tuple[str, str], dict] = {}
+    for eid, s in summaries.items():
+        stats = s.get("annotation_stats") or {}
+        if not stats:
+            continue
+        pid = str(s.get("project_id") or "")
+        tid = str(s.get("task_id") or "")
+        key = (pid, tid) if (pid or tid) else ("", str(eid))
+        prev = latest.get(key)
+        if prev is None or str(eid) > str(prev.get("_eid") or ""):
+            latest[key] = {**stats, "_eid": eid}
+
+    total = with_extension = dropdown_only = 0
+    by_reason: dict[str, dict] = {}
+    for stats in latest.values():
+        total += int(stats.get("total") or 0)
+        with_extension += int(stats.get("with_extension") or 0)
+        dropdown_only += int(stats.get("dropdown_only") or 0)
+        for reason, bucket in (stats.get("by_reason") or {}).items():
+            if not isinstance(bucket, dict):
+                continue
+            agg = by_reason.setdefault(
+                reason, {"total": 0, "with_extension": 0, "dropdown_only": 0})
+            b_total = int(bucket.get("total") or 0)
+            b_ext = int(bucket.get("with_extension") or 0)
+            agg["total"] += b_total
+            agg["with_extension"] += b_ext
+            agg["dropdown_only"] += max(0, b_total - b_ext)
+
+    return {
+        "total": total,
+        "with_extension": with_extension,
+        "dropdown_only": dropdown_only,
+        "missing_rate": (round(dropdown_only / total, 4) if total else None),
+        "task_count": len(latest),
+        "by_reason": by_reason,
+    }
 
 
 def _query_dts_aggregate() -> dict:
@@ -592,6 +749,7 @@ def get_dashboard_overview():
         },
         "agent_detail": agent_detail_by_mode,
         "cause_agent_matrix": agg.get("cause_agent_matrix", {}),
+        "annotation_analysis": _aggregate_annotation_analysis(summaries),
         "breakpoint_matrix": _aggregate_breakpoints(summaries),
         "dts": agg.get("dts", {}),
         "updated_at": now_cst.strftime("%Y-%m-%d %H:%M:%S"),

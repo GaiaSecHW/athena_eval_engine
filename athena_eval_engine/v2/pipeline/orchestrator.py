@@ -128,6 +128,12 @@ def _build_baseline_annotations(case_details: dict) -> dict:
     return out
 
 
+def _build_annotation_stats(case_details: dict) -> dict:
+    """人工确认标注完整度统计（延迟 import 避免循环依赖）。"""
+    from ..lifecycle.root_cause_analyzer import build_annotation_stats
+    return build_annotation_stats(case_details)
+
+
 class Orchestrator:
     """v2 Pipeline 编排器。
 
@@ -204,11 +210,12 @@ class Orchestrator:
                 return
 
             # ── ROOT_CAUSE_ANALYSIS ──
-            root_cause_results = self._stage_root_cause(
-                evaluation_id, reports_dir, _cancel_cb,
-                case_session_matches, fn_miss_results,
-                case_details, data_packs, entries, cfg,
-            )
+            root_cause_results, annotation_skipped_cases = \
+                self._stage_root_cause(
+                    evaluation_id, reports_dir, _cancel_cb,
+                    case_session_matches, fn_miss_results,
+                    case_details, data_packs, entries, cfg,
+                )
             if cfg.get("manifest", {}).get("debug_stop_after") == "root_cause":
                 return
 
@@ -238,6 +245,9 @@ class Orchestrator:
                 root_cause_results, evaluation_id, reports_dir,
                 task_id=_task_id,
                 case_outcomes=_case_outcomes,
+                annotation_skipped_case_ids={
+                    str(c.get("case_id")) for c in annotation_skipped_cases
+                    if c.get("case_id")},
             )
             log("ORCH", f"因果链分析 done: "
                   f"{len(causal_chain.get('per_case_breakpoints', []))} "
@@ -282,6 +292,7 @@ class Orchestrator:
                     case_outcome_summary=case_outcome_summary,
                     case_session_matches=case_session_matches,
                     eval_mode=eval_mode,
+                    annotation_skipped_cases=annotation_skipped_cases,
                 )
                 log("ORCH", f"REPORTING done: recall={recall_precision.get('recall_rate')}, "
                       f"precision={recall_precision.get('precision_rate')}")
@@ -304,6 +315,8 @@ class Orchestrator:
                 # 逐 case 人工标注快照：锚定 INGESTING 实际使用的输入，
                 # 采集轮据此判断"标注是否更新"（不是 FINALIZE 现取计数）。
                 baseline_annotations=_build_baseline_annotations(case_details),
+                # 人工确认标注完整度（首页「人工确认分析」用）
+                annotation_stats=_build_annotation_stats(case_details),
             )
             # 有数据质量告警时标记为 COMPLETED_WITH_WARNINGS
             if data_quality_warnings:
@@ -585,10 +598,15 @@ class Orchestrator:
         self, evaluation_id: str, reports_dir: str, _cancel_cb,
         case_session_matches: list, fn_miss_results: list,
         case_details: dict, data_packs: list, entries: list, cfg: dict,
-    ) -> list:
+    ) -> tuple[list, list]:
         """ROOT_CAUSE_ANALYSIS：FP + FN case 根因分析。
 
-        返回 root_cause_results。
+        返回 ``(root_cause_results, annotation_skipped_cases)``。
+
+        人工确认只选了误报下拉原因、没填写具体原因（扩展信息）的 FP
+        case **不启动根因分析**：没有「具体错在哪」的事实锚点，LLM 只能
+        复述 agent 自己的推理，产不出可修复的根因。这些 case 记入
+        annotation_skipped_cases，由生命周期报告显式列出（不得静默消失）。
         """
         _check_cancel(evaluation_id, stages.ROOT_CAUSE_ANALYSIS)
         assert_transition(stages.CASE_MATCHING, stages.ROOT_CAUSE_ANALYSIS)
@@ -608,7 +626,32 @@ class Orchestrator:
                 "human_confirmation_summary", "")
             fc["human_confirmation_operator"] = cd.get(
                 "human_confirmation_operator", "")
+            fc["false_positive_reason"] = cd.get(
+                "false_positive_reason", "")
             fc["summary"] = cd.get("summary", "")
+
+        # 只有下拉、没填具体原因的 FP：不启动根因分析，记入报告
+        from ..lifecycle.root_cause_analyzer import has_extended_annotation
+        annotation_skipped_cases: list[dict] = []
+        analyzed_fp_cases: list[dict] = []
+        for fc in fp_cases:
+            if has_extended_annotation(
+                    fc.get("human_confirmation_summary"),
+                    fc.get("false_positive_reason")):
+                analyzed_fp_cases.append(fc)
+            else:
+                label = (str(fc.get("false_positive_reason") or "").strip()
+                         or "未填写")
+                annotation_skipped_cases.append({
+                    "case_id": fc.get("case_id", ""),
+                    "vuln_title": fc.get("vuln_title", ""),
+                    "outcome": fc.get("outcome", "FP"),
+                    "reason": f"人工标注不足（仅下拉：{label}），未启动根因分析",
+                    "detail": "人工确认只选择了误报下拉原因，未填写具体原因"
+                              "（扩展信息）；缺少「错在哪一步」的事实锚点，"
+                              "不启动根因分析，待标注方补充后重跑。",
+                })
+        fp_cases = analyzed_fp_cases
         # FN 漏报原因分析结果按 case_id 附加
         fn_miss_by_case: dict[str, dict] = {
             r["case_id"]: r for r in fn_miss_results
@@ -644,11 +687,18 @@ class Orchestrator:
             })
             existing_fn_ids.add(cid)
 
+        if annotation_skipped_cases:
+            log("ROOT_CAUSE",
+                f"{len(annotation_skipped_cases)} 条 FP 人工标注不足"
+                f"（仅下拉、无具体原因），跳过根因分析",
+                eval_id=evaluation_id)
         root_cause_cases = fp_cases + fn_cases
         if root_cause_cases or fn_miss_results:
             _set_progress(evaluation_id,
                           f"根因分析中... {len(fp_cases)} FP + "
                           f"{len(fn_cases)} FN case"
+                          + (f"（{len(annotation_skipped_cases)} 条标注不足跳过）"
+                             if annotation_skipped_cases else "")
                           + (f" + {len(fn_miss_results)} 漏报原因分析"
                              if fn_miss_results else ""))
             from ..lifecycle.root_cause_analyzer import RootCauseAnalyzer
@@ -670,6 +720,10 @@ class Orchestrator:
                 "total_fp": len(fp_cases),
                 "total_fn": len(fn_cases),
                 "analyzed": len(root_cause_results),
+                "annotation_skipped": {
+                    "total": len(annotation_skipped_cases),
+                    "cases": annotation_skipped_cases,
+                },
                 "fn_miss_analysis": {
                     "total": len(fn_miss_results),
                     "sink_found": sum(1 for r in fn_miss_results
@@ -697,7 +751,7 @@ class Orchestrator:
         except Exception:
             pass
 
-        return root_cause_results
+        return root_cause_results, annotation_skipped_cases
 
     # ── INGESTING ────────────────────────────────────
 
@@ -1325,6 +1379,7 @@ class Orchestrator:
         evaluation_id: str = "", reports_dir: str = "",
         task_id: str = "",
         case_outcomes: dict[str, str] | None = None,
+        annotation_skipped_case_ids: set[str] | None = None,
     ) -> dict:
         """因果链分析 + 问题单生成。
 
@@ -1365,7 +1420,8 @@ class Orchestrator:
         try:
             result["dts_stale_cleanup"] = cleanup_stale_dts_issues(
                 evaluation_id, root_cause_results,
-                set(result["dts_case_ids"]), reports_dir)
+                set(result["dts_case_ids"]), reports_dir,
+                extra_stale_case_ids=annotation_skipped_case_ids)
         except Exception as e:
             # 清理失败不阻断评测（旧行保留，可 regenerate 重触发），
             # 但必须留下可见日志，不允许静默吞掉
@@ -1519,6 +1575,7 @@ class Orchestrator:
         case_outcome_summary: dict | None = None,
         case_session_matches: list[dict] | None = None,
         eval_mode: str = "dev",
+        annotation_skipped_cases: list[dict] | None = None,
     ):
         """报告组装。
 
@@ -1540,6 +1597,7 @@ class Orchestrator:
             case_outcome_summary=case_outcome_summary or {},
             case_session_matches=case_session_matches or [],
             eval_mode=eval_mode,
+            annotation_skipped_cases=annotation_skipped_cases or [],
         )
 
         # 写入基础报告段
@@ -1574,6 +1632,7 @@ class Orchestrator:
         project_id: str = "",
         task_id: str = "",
         baseline_annotations: dict | None = None,
+        annotation_stats: dict | None = None,
     ):
         """写入 evaluation_report 表，状态设为 COMPLETED。
 
@@ -1664,8 +1723,8 @@ class Orchestrator:
                 " baseline_annotations, "
                 " tp_count, fp_count, fn_count, tn_count, "
                 " recall_rate, precision_rate, fpr_rate, agent_outcomes, "
-                " breakpoint_distribution) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                " breakpoint_distribution, annotation_stats) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE "
                 "eval_mode=VALUES(eval_mode), "
                 "project_id=VALUES(project_id), task_id=VALUES(task_id), "
@@ -1680,7 +1739,8 @@ class Orchestrator:
                 "precision_rate=VALUES(precision_rate), "
                 "fpr_rate=VALUES(fpr_rate), "
                 "agent_outcomes=VALUES(agent_outcomes), "
-                "breakpoint_distribution=VALUES(breakpoint_distribution)",
+                "breakpoint_distribution=VALUES(breakpoint_distribution), "
+                "annotation_stats=VALUES(annotation_stats)",
                 (
                     evaluation_id,
                     eval_mode or "",
@@ -1697,6 +1757,7 @@ class Orchestrator:
                     rp.get("fpr_rate"),
                     _json_dumps(agent_outcomes or {}),
                     _json_dumps(causal_chain.get("cross_attribution_matrix") or {}),
+                    _json_dumps(annotation_stats or {}),
                 ),
             )
 

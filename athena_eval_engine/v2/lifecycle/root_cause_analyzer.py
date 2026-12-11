@@ -410,6 +410,71 @@ def _split_annotation_reasons(fp_reason) -> list[str]:
     return reasons or [text]
 
 
+def annotation_extension(summary, reason) -> str:
+    """返回人工确认「扩展信息」正文（下拉原因之外的补充文字）。
+
+    漏洞中心把下拉原因和扩展信息拼在一个 summary 里：
+    ``误报：<下拉原因>：<扩展信息>``。只有下拉、没填扩展信息时
+    summary 就等于 ``误报：<下拉原因>``。返回空串表示没有扩展信息。
+    """
+    text = str(summary or "").strip()
+    if not text:
+        return ""
+    for prefix in ("误报：", "误报:", "误报 "):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    label = str(reason or "").strip()
+    if not label:
+        return text
+    if text == label:
+        return ""
+    if text.startswith(label):
+        return text[len(label):].lstrip("：: ,，;；-").strip()
+    # summary 与下拉原因对不上（历史/脏数据）——按填写了扩展信息处理，
+    # 避免把有正文的标注误判成「只有下拉」。
+    return text
+
+
+def has_extended_annotation(summary, reason) -> bool:
+    """人工确认是否填写了具体原因（下拉之外的扩展信息）。"""
+    return bool(annotation_extension(summary, reason))
+
+
+def build_annotation_stats(case_details: dict) -> dict:
+    """统计人工确认误报的标注完整度（首页「人工确认分析」用）。
+
+    只统计人工确认的非漏洞且非 non_fp 的 case（与评测 FP 口径一致）。
+    """
+    total = 0
+    with_extension = 0
+    by_reason: dict[str, dict] = {}
+    for cd in (case_details or {}).values():
+        if str(cd.get("expected_label") or "").upper() != "NON_VULNERABLE":
+            continue
+        if str(cd.get("false_positive_group") or "") == "non_fp":
+            continue
+        reason = str(cd.get("false_positive_reason") or "").strip() or "未分类"
+        total += 1
+        has_ext = has_extended_annotation(
+            cd.get("human_confirmation_summary"),
+            cd.get("false_positive_reason"),
+        )
+        bucket = by_reason.setdefault(reason, {"total": 0, "with_extension": 0})
+        bucket["total"] += 1
+        if has_ext:
+            with_extension += 1
+            bucket["with_extension"] += 1
+    dropdown_only = total - with_extension
+    return {
+        "total": total,
+        "with_extension": with_extension,
+        "dropdown_only": dropdown_only,
+        "missing_rate": (round(dropdown_only / total, 4) if total else None),
+        "by_reason": by_reason,
+    }
+
+
 def _validate_fit_reasons(hypotheses: list, n_reasons: int, *,
                           case_id: str = "", chain_type: str = "",
                           evaluation_id: str = "") -> None:

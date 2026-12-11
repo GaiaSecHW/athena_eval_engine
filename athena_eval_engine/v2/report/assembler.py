@@ -56,6 +56,7 @@ class ReportAssembler:
         case_outcome_summary: dict | None = None,
         case_session_matches: list[dict] | None = None,
         eval_mode: str = "dev",
+        annotation_skipped_cases: list[dict] | None = None,
     ) -> str:
         """组装生命周期分析段报告，写入 {reports_dir}/{evaluation_id}_lifecycle.json。
 
@@ -96,7 +97,7 @@ class ReportAssembler:
             "recall_precision": recall_precision,
             "skipped_cases": self._build_skipped_cases(
                 root_cause_results, causal_chain_result, case_session_matches,
-                eval_mode),
+                eval_mode) + list(annotation_skipped_cases or []),
             # 证据不足、未生成问题单的 case，报告里必须说明原因
             "insufficient_cases": causal_chain_result.get(
                 "insufficient_cases", []),

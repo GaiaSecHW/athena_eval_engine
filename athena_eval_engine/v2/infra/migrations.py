@@ -897,6 +897,16 @@ MIGRATIONS = [
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
         ],
     },
+    {
+        "id": "060_evaluation_summary_annotation_stats",
+        "desc": "evaluation_summary 增加 annotation_stats JSON：人工确认误报的"
+                "标注完整度（总数/填了具体原因/仅下拉/缺失率/按原因分布），"
+                "供首页「人工确认分析」聚合",
+        "sql": [
+            "ALTER TABLE evaluation_summary "
+            "ADD COLUMN annotation_stats JSON NULL AFTER breakpoint_distribution",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过

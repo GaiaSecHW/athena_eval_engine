@@ -335,6 +335,7 @@ def cleanup_stale_dts_issues(
     root_cause_results: list[dict],
     generated_case_ids: set[str],
     reports_dir: str,
+    extra_stale_case_ids: set[str] | None = None,
 ) -> dict:
     """定向清理：按当前规则不再生成问题单的旧行（备份后删除）。
 
@@ -342,7 +343,9 @@ def cleanup_stale_dts_issues(
     ``{eid}_dts_stale_backup_{ts}.json`` 再删除（连带回归记录）：
     - 人工分类「其他非平台工具原因」（责任在平台之外，无修复方）；
     - 人工分类「模型幻觉」且线索全部无平台可落地修复方；
-    - 标注前提待确认且顶层根因知识缺失（is_label_confirm_knowledge_gap）。
+    - 标注前提待确认且顶层根因知识缺失（is_label_confirm_knowledge_gap）；
+    - ``extra_stale_case_ids``：本次因人工标注不足（仅下拉、无具体原因）
+      而未启动根因分析的 case，旧行同样清理。
 
     证据不足等其他「无单」原因的旧行**不删**（历史语义保留）。
     重跑评测与 /dts/regenerate 共用本函数——保证「重跑后按当前规则
@@ -377,6 +380,10 @@ def cleanup_stale_dts_issues(
             if not _has_actionable_fix(hyps):
                 stale_case_ids.add(cid)
         elif is_label_confirm_knowledge_gap(r):
+            stale_case_ids.add(cid)
+    for cid in (extra_stale_case_ids or set()):
+        cid = str(cid or "")
+        if cid and cid not in generated_case_ids:
             stale_case_ids.add(cid)
     result["stale_case_ids"] = sorted(stale_case_ids)
     if not stale_case_ids:
