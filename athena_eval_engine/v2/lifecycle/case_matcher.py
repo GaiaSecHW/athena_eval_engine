@@ -28,21 +28,27 @@ _PROMPT_SYSTEM = """你是漏洞匹配判定器。给你一条待判定的漏洞
 - 源文件: ...（可能缺失）
 - 描述: ...（可能很长）
 
-判断标准：以漏洞的原始描述为核心依据，判断两边描述的是不是**同一个漏洞**（不是同一类漏洞）。
+判断标准：优先使用漏洞五要素（位置/入口/根因/触发/后果）比较，判断两边是不是**同一个漏洞**（不是同一类漏洞）。
 
-**关键定义**：同一个漏洞 = 同一个漏洞链上的同一个漏洞点。
-不同漏洞链的同类漏洞不是同一个漏洞。
+**关键定义**：同一个漏洞 = 同一个漏洞点 + 同一个根因。
+不同漏洞链的同类漏洞、同模式但不同 sink 的漏洞都不是同一个漏洞。
 
 具体来说：
-1. 漏洞链：从触发入口（接口/端点/参数）到 sink 点（漏洞最终触发位置，文件+函数/行号）的完整链路。
-   **这是最关键的判据**——两边必须指向同一条漏洞链。
-   写法可以不同（一边写控制器类名、另一边写 URL 路径，只要指向同一接口即可）。
-2. 漏洞本质：在同一条漏洞链的前提下，描述的是不是同一个漏洞点。
-   描述可以有差异（详略不同、侧重不同），但必须指向同一个漏洞。
-3. 漏洞类型：属于什么类别（辅助参考，说法不同但同一类问题视为相同）
-4. 代码位置：辅助参考，不要求严格匹配。同一漏洞可能在不同层级被描述
-   （如一边描述 HTTP 入口控制器、另一边描述底层工具类的 sink 点），
-   只要两者在同一条漏洞链上即可视为同一漏洞。
+1. 位置（sink）：漏洞最终触发位置（函数 + 文件:行）。
+   **这是最关键的判据之一**——两边必须指向同一个漏洞点。
+   同一漏洞可能在不同层级被描述（一边写 HTTP 入口控制器、一边写底层 sink），
+   只要落在同一条链的同一个 sink 上即可。
+2. 根因：可控输入 经 缺失/错误的校验 驱动 危险操作。
+   **另一个最关键的判据**。根因一致 + 位置一致 → 同一个漏洞。
+   同一 sink、不同外部入口 → 仍然是同一个漏洞（一个漏洞多个攻击向量）。
+   同一模式但不同 sink（不同函数/文件）→ 不是同一个漏洞。
+3. 入口/触发/后果：辅助确认，不要求逐字一致。
+4. 漏洞类型 / CWE：只作辅助参考。两边分类不同不代表不是同一个漏洞
+   （分类视角可能在「缺失校验」和「内存安全后果」之间漂移），
+   禁止用 CWE 是否相等直接下结论。
+5. 只有描述相似、但位置或根因对不上 → 不是同一个漏洞。
+6. 若某一侧的位置或根因是「未确认」（材料本身缺失），**不得仅因此判为不同漏洞**；
+   应结合另一侧、入口/触发/后果和原始描述继续判断。
 
 注意：两边的标题和描述可能写法不同，但说的可能是同一个漏洞。请仔细阅读全部内容综合判断。
 **不同漏洞链的同类漏洞一定不是同一个漏洞**；但同一条链上不同层级的描述应视为同一漏洞。
@@ -62,12 +68,20 @@ _PROMPT_SYSTEM = """你是漏洞匹配判定器。给你一条待判定的漏洞
 
 
 def _case_to_text(c: dict) -> str:
-    """将 case 转为 LLM 可读的文本。"""
+    """将 case 转为 LLM 可读的文本；有五要素卡片时优先用卡片。"""
     title = c.get("title") or c.get("vuln_title") or ""
+    parts = [f"标题: {title}"]
+    card = c.get("vuln_card") or {}
+    if card:
+        parts.append("五要素:")
+        for label, key in (("位置", "location"), ("入口", "entry"),
+                           ("根因", "root_cause"), ("触发", "trigger"),
+                           ("后果", "impact")):
+            parts.append(f"  {label}：{card.get(key) or '未确认'}")
+        return "\n".join(parts)
     desc = c.get("description") or ""
     vt = c.get("vuln_type") or ""
     sf = c.get("source_file") or ""
-    parts = [f"标题: {title}"]
     if vt:
         parts.append(f"类型: {vt}")
     if sf:
@@ -187,12 +201,16 @@ def match_cases(
                             "matched_baseline_index": batch_indices[local_idx],
                             "confidence": conf,
                             "reason": m.get("reason", ""),
+                            "matched_baseline_card": baseline_cases[
+                                batch_indices[local_idx]
+                            ].get("vuln_card") or {},
                         })
             candidates.sort(key=lambda x: x["confidence"], reverse=True)
             return {
                 "raw_idx": raw_idx,
                 "raw_case_id": raw_case_id,
                 "raw_title": raw_title,
+                "raw_card": raw_case.get("vuln_card") or {},
                 "candidates": candidates,
                 "batch": batch_idx,
             }

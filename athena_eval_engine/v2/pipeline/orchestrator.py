@@ -134,6 +134,12 @@ def _build_annotation_stats(case_details: dict) -> dict:
     return build_annotation_stats(case_details)
 
 
+def _build_knowledge_recall_stats(root_cause_results: list) -> dict:
+    """知识记忆召回率 / 召回成功率（延迟 import 避免循环依赖）。"""
+    from ..lifecycle.root_cause_analyzer import build_knowledge_recall_stats
+    return build_knowledge_recall_stats(root_cause_results)
+
+
 class Orchestrator:
     """v2 Pipeline 编排器。
 
@@ -317,6 +323,9 @@ class Orchestrator:
                 baseline_annotations=_build_baseline_annotations(case_details),
                 # 人工确认标注完整度（首页「人工确认分析」用）
                 annotation_stats=_build_annotation_stats(case_details),
+                # 知识记忆召回率 / 召回成功率（case 级）
+                knowledge_recall_stats=_build_knowledge_recall_stats(
+                    root_cause_results),
             )
             # 有数据质量告警时标记为 COMPLETED_WITH_WARNINGS
             if data_quality_warnings:
@@ -988,6 +997,27 @@ class Orchestrator:
                 + (baseline_hint or "未获取到任何基线 case。")
             )
 
+        # 基线卡片：所有进入分析的人工确认 case 都生成并绑定实体，
+        # 运行态 DTS 回归可直接按 case_id 复用，不再从问题单文本重抽。
+        from ..lifecycle.vuln_card import attach_cards as _attach_cards
+        _baseline_card_cases = [{
+            "case_id": cid,
+            "vuln_title": d.get("vuln_title") or "",
+            "description": d.get("description") or "",
+            "vuln_type": d.get("vuln_type") or "",
+            "source_file": d.get("source_file") or "",
+            "source_function": d.get("source_function") or "",
+            "source_line": d.get("source_line") or "",
+            "locator": d.get("locator") or "",
+        } for cid, d in case_details.items()]
+        _baseline_cards = _attach_cards(
+            _baseline_card_cases, evaluation_id=evaluation_id,
+            cancel_cb=_make_cancel_cb(evaluation_id, "INGEST"),
+            entity_kind="baseline_case")
+        log("INGEST", f"基线五要素卡片: {_baseline_cards}/"
+              f"{len(_baseline_card_cases)}",
+            eval_id=evaluation_id)
+
         benchmark_items = list(case_details.keys())
 
         # ── 开发态 LLM 语义匹配 ──
@@ -1038,6 +1068,21 @@ class Orchestrator:
                         }
                         for cid, detail in case_details.items()
                     ]
+
+                # 五要素卡片：基线直接复用 INGESTING 已绑定的实体卡；
+                # 原始 case 按 raw_case 实体生成并绑定。
+                from ..lifecycle.vuln_card import (
+                    attach_bound_cards, attach_cards)
+                _cancel = _make_cancel_cb(evaluation_id, "MATCH")
+                _raw_cards = attach_cards(
+                    raw_cases_for_match, evaluation_id, _cancel,
+                    entity_kind="raw_case")
+                _base_cards = attach_bound_cards(
+                    baseline_cases_for_match, "baseline_case",
+                    evaluation_id, _cancel)
+                log("ORCH", f"五要素卡片: 原始数据 {_raw_cards}/"
+                      f"{len(raw_cases_for_match)}，基线 {_base_cards}/"
+                      f"{len(baseline_cases_for_match)}")
 
                 def _match_progress(done, total, matched):
                     _set_progress(evaluation_id,
@@ -1633,6 +1678,7 @@ class Orchestrator:
         task_id: str = "",
         baseline_annotations: dict | None = None,
         annotation_stats: dict | None = None,
+        knowledge_recall_stats: dict | None = None,
     ):
         """写入 evaluation_report 表，状态设为 COMPLETED。
 
@@ -1723,8 +1769,9 @@ class Orchestrator:
                 " baseline_annotations, "
                 " tp_count, fp_count, fn_count, tn_count, "
                 " recall_rate, precision_rate, fpr_rate, agent_outcomes, "
-                " breakpoint_distribution, annotation_stats) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                " breakpoint_distribution, annotation_stats, "
+                " knowledge_recall_stats) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE "
                 "eval_mode=VALUES(eval_mode), "
                 "project_id=VALUES(project_id), task_id=VALUES(task_id), "
@@ -1740,7 +1787,8 @@ class Orchestrator:
                 "fpr_rate=VALUES(fpr_rate), "
                 "agent_outcomes=VALUES(agent_outcomes), "
                 "breakpoint_distribution=VALUES(breakpoint_distribution), "
-                "annotation_stats=VALUES(annotation_stats)",
+                "annotation_stats=VALUES(annotation_stats), "
+                "knowledge_recall_stats=VALUES(knowledge_recall_stats)",
                 (
                     evaluation_id,
                     eval_mode or "",
@@ -1758,6 +1806,7 @@ class Orchestrator:
                     _json_dumps(agent_outcomes or {}),
                     _json_dumps(causal_chain.get("cross_attribution_matrix") or {}),
                     _json_dumps(annotation_stats or {}),
+                    _json_dumps(knowledge_recall_stats or {}),
                 ),
             )
 

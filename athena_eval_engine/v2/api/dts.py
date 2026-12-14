@@ -307,6 +307,18 @@ def _match_issue_by_llm(task_id: str, vuln_title: str,
     if not candidates:
         return None
 
+    # 五要素卡片：待回归漏洞按文本缓存；候选问题单优先继承原 case 的卡片。
+    submitted = {"vuln_title": vuln_title, "description": vuln_description}
+    card_a = None
+    cand_cards: list = [None] * len(candidates)
+    try:
+        from ..lifecycle.vuln_card import cards_for_cases
+        cards = cards_for_cases([submitted])
+        card_a = cards[0] if cards else None
+        cand_cards = [_issue_card(c) for c in candidates]
+    except Exception as e:
+        log("DTS_API", f"regression 问题单五要素抽取失败(回退文本): {e}")
+
     # 构建候选列表供 LLM 选择
     cand_lines = []
     for i, c in enumerate(candidates):
@@ -314,18 +326,30 @@ def _match_issue_by_llm(task_id: str, vuln_title: str,
             f"{i}. dts_id={c.get('dts_id')} | case_id={c.get('case_id')} "
             f"| case_type={c.get('case_type')} | title={c.get('vuln_title')}"
         )
+        card = cand_cards[i] if i < len(cand_cards) else None
+        if card is not None:
+            cand_lines.append("   五要素:\n" + "\n".join(
+                "     " + line for line in card.to_text().splitlines()))
     cand_prompt = "\n".join(cand_lines)
 
     sys_prompt = (
         "你是漏洞回归验证助手。给定一个待回归的漏洞，以及同一任务下的一组"
-        "候选问题单（每条含 dts_id/case_id/case_type/title）。请从候选中选出"
-        "与该漏洞语义最匹配的问题单（漏洞点、接口、根因一致）。"
+        "候选问题单。请从候选中选出与该漏洞是同一个漏洞的问题单。"
+        "判据：位置（漏洞点/函数+文件:行）与根因（可控输入经缺失校验驱动"
+        "危险操作）必须同时指向同一个漏洞；同一 sink 不同入口仍算同一个"
+        "漏洞；同模式不同 sink 不算；CWE 不同不能作为判定依据。"
+        "若某侧位置或根因是「未确认」，不得仅因此判为不同，需结合其余要素判断。"
         "只输出一个 JSON 对象：{\"dts_id\": \"...\"}，不要输出其他内容。"
         "如果没有匹配项，输出 {\"dts_id\": \"\"}。"
     )
+    if card_a is not None:
+        submitted_text = ("待回归漏洞五要素:\n" + card_a.to_text())
+    else:
+        submitted_text = (
+            f"待回归漏洞标题: {vuln_title or '（空）'}\n"
+            f"待回归漏洞描述: {vuln_description or '（空）'}")
     user_prompt = (
-        f"待回归漏洞标题: {vuln_title or '（空）'}\n"
-        f"待回归漏洞描述: {vuln_description or '（空）'}\n\n"
+        f"{submitted_text}\n\n"
         f"候选问题单:\n{cand_prompt}"
     )
 
@@ -378,8 +402,32 @@ def _claims_eliminated(issue: dict | None, is_vulnerable: bool) -> bool:
     return bool(is_vulnerable) if is_fn else (not is_vulnerable)
 
 
+def _issue_card(issue: dict):
+    """取问题单对应的五要素卡片：优先继承原 case，缺失再按问题单生成。"""
+    try:
+        from ..lifecycle.vuln_card import (
+            ensure_entity_card, get_entity_card)
+        case_id = str(issue.get("case_id") or "").strip()
+        if case_id:
+            card = get_entity_card("baseline_case", case_id)
+            if card is not None:
+                return card
+        dts_id = str(issue.get("dts_id") or "").strip()
+        if not dts_id:
+            return None
+        record = {
+            "vuln_title": issue.get("vuln_title") or "",
+            "description": (issue.get("breakpoint_desc")
+                            or issue.get("root_cause") or ""),
+        }
+        return ensure_entity_card("dts_issue", dts_id, record)
+    except Exception as e:
+        log("DTS_API", f"问题单五要素卡片获取失败: {e}")
+        return None
+
+
 def _is_same_vulnerability(vuln_title: str, vuln_description: str,
-                           issue_vuln_title: str) -> bool:
+                           issue: dict) -> bool:
     """用 LLM 判断提交的漏洞与问题单的漏洞是否为同一个。
 
     只在 Agent 声称"已消除"时调用（FP=不再上报 is_vulnerable=False；
@@ -388,26 +436,50 @@ def _is_same_vulnerability(vuln_title: str, vuln_description: str,
     - 是同一个漏洞 → 允许回归确认
     - 不是同一个漏洞 → 回归不通过（判定失败）
 
-    Args:
-        vuln_title: 提交的漏洞标题。
-        vuln_description: 提交的漏洞描述。
-        issue_vuln_title: 问题单记录的漏洞标题。
+    优先用五要素卡片（位置/根因锚点）比较；卡片生成失败时回退标题+描述。
 
     Returns:
         True=同一漏洞，False=不同漏洞。LLM 失败时返回 True（保守放行）。
     """
 
+    issue_title = issue.get("vuln_title", "")
+    issue_desc = (issue.get("breakpoint_desc")
+                  or issue.get("root_cause") or "")
+    submitted = {"vuln_title": vuln_title, "description": vuln_description}
+
+    card_a = card_b = None
+    try:
+        from ..lifecycle.vuln_card import cards_for_cases
+        cards = cards_for_cases([submitted])
+        card_a = cards[0] if cards else None
+        card_b = _issue_card(issue)
+    except Exception as e:
+        log("DTS_API", f"regression 五要素抽取失败(回退文本): {e}")
+
     sys_prompt = (
-        "你是漏洞一致性判断助手。给定两个漏洞描述（A=提交待回归的漏洞，"
-        "B=问题单记录的漏洞），判断它们是否为同一个漏洞（漏洞点、接口、"
-        "根因一致，即语义相同）。只输出一个 JSON 对象："
-        "{\"same\": true 或 false}，不要输出其他内容。"
+        "你是漏洞一致性判断助手。给定两个漏洞（A=提交待回归的漏洞，"
+        "B=问题单记录的漏洞），判断它们是否为同一个漏洞。"
+        "判据：位置（漏洞点/函数+文件:行）与根因（可控输入经缺失校验"
+        "驱动危险操作）必须同时指向同一个漏洞；同一 sink 不同入口仍算"
+        "同一个漏洞；同模式不同 sink 不算；CWE 不同不能作为判定依据。"
+        "若某侧位置或根因是「未确认」，不得仅因此判为不同，需结合其余要素判断。"
+        "只输出一个 JSON 对象：{\"same\": true 或 false, "
+        "\"reason\": \"简要说明\"}，不要输出其他内容。"
     )
-    user_prompt = (
-        f"漏洞A（提交待回归）标题: {vuln_title or '（空）'}\n"
-        f"漏洞A描述: {vuln_description or '（空）'}\n\n"
-        f"漏洞B（问题单记录）标题: {issue_vuln_title or '（空）'}"
-    )
+    if card_a is not None and card_b is not None:
+        user_prompt = (
+            f"漏洞A（提交待回归）标题: {vuln_title or '（空）'}\n"
+            f"漏洞A五要素:\n{card_a.to_text()}\n\n"
+            f"漏洞B（问题单记录）标题: {issue_title or '（空）'}\n"
+            f"漏洞B五要素:\n{card_b.to_text()}"
+        )
+    else:
+        user_prompt = (
+            f"漏洞A（提交待回归）标题: {vuln_title or '（空）'}\n"
+            f"漏洞A描述: {vuln_description or '（空）'}\n\n"
+            f"漏洞B（问题单记录）标题: {issue_title or '（空）'}\n"
+            f"漏洞B描述: {issue_desc or '（空）'}"
+        )
     try:
         from ..infra import llm as llm_mod
         result = llm_mod.chat_json(
@@ -619,8 +691,7 @@ def _run_regression_async(req: "RegressionVerifyRequest", issue: dict | None,
         if _claims_eliminated(issue, req.is_vulnerable) and (
                 req.vuln_title or req.vuln_description):
             same = _is_same_vulnerability(
-                req.vuln_title, req.vuln_description,
-                issue.get("vuln_title", ""))
+                req.vuln_title, req.vuln_description, issue)
         return _apply_verification(
             issue, req, match_method, same, result_id=result_id,
             caller_service=caller_service)

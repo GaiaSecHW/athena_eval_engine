@@ -907,6 +907,48 @@ MIGRATIONS = [
             "ADD COLUMN annotation_stats JSON NULL AFTER breakpoint_distribution",
         ],
     },
+    {
+        "id": "061_vuln_element_card",
+        "desc": "新增 vuln_element_card：漏洞五要素卡片缓存"
+                "（位置/入口/根因/触发/后果），按输入文本哈希复用，"
+                "供 case 匹配与 DTS 回归一致性判定共享",
+        "sql": [
+            "CREATE TABLE IF NOT EXISTS vuln_element_card ("
+            "  cache_key CHAR(64) PRIMARY KEY,"
+            "  title VARCHAR(512) NOT NULL DEFAULT '',"
+            "  location TEXT,"
+            "  entry TEXT,"
+            "  root_cause TEXT,"
+            "  `trigger` TEXT,"
+            "  impact TEXT,"
+            "  prompt_version VARCHAR(16) NOT NULL DEFAULT '',"
+            "  model VARCHAR(128) NOT NULL DEFAULT '',"
+            "  created_at DATETIME(3) NOT NULL"
+            "    DEFAULT CURRENT_TIMESTAMP(3),"
+            "  updated_at DATETIME(3) NOT NULL"
+            "    DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ],
+    },
+    {
+        "id": "062_vuln_card_binding",
+        "desc": "新增 vuln_card_binding：漏洞实体（baseline_case/raw_case/"
+                "dts_issue/submission）到五要素卡片的稳定映射，"
+                "记录 source_hash 用于源文本变化时重新生成",
+        "sql": [
+            "CREATE TABLE IF NOT EXISTS vuln_card_binding ("
+            "  entity_kind VARCHAR(32) NOT NULL,"
+            "  entity_id VARCHAR(128) NOT NULL,"
+            "  source_hash CHAR(64) NOT NULL DEFAULT '',"
+            "  card_key CHAR(64) NOT NULL,"
+            "  prompt_version VARCHAR(16) NOT NULL DEFAULT '',"
+            "  updated_at DATETIME(3) NOT NULL"
+            "    DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),"
+            "  PRIMARY KEY (entity_kind, entity_id),"
+            "  KEY idx_vuln_card_binding_card (card_key)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过
