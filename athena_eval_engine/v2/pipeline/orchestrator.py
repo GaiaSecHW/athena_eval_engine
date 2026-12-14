@@ -134,12 +134,6 @@ def _build_annotation_stats(case_details: dict) -> dict:
     return build_annotation_stats(case_details)
 
 
-def _build_knowledge_recall_stats(root_cause_results: list) -> dict:
-    """知识记忆召回率 / 召回成功率（延迟 import 避免循环依赖）。"""
-    from ..lifecycle.root_cause_analyzer import build_knowledge_recall_stats
-    return build_knowledge_recall_stats(root_cause_results)
-
-
 class Orchestrator:
     """v2 Pipeline 编排器。
 
@@ -323,9 +317,6 @@ class Orchestrator:
                 baseline_annotations=_build_baseline_annotations(case_details),
                 # 人工确认标注完整度（首页「人工确认分析」用）
                 annotation_stats=_build_annotation_stats(case_details),
-                # 知识记忆召回率 / 召回成功率（case 级）
-                knowledge_recall_stats=_build_knowledge_recall_stats(
-                    root_cause_results),
             )
             # 有数据质量告警时标记为 COMPLETED_WITH_WARNINGS
             if data_quality_warnings:
@@ -1678,7 +1669,6 @@ class Orchestrator:
         task_id: str = "",
         baseline_annotations: dict | None = None,
         annotation_stats: dict | None = None,
-        knowledge_recall_stats: dict | None = None,
     ):
         """写入 evaluation_report 表，状态设为 COMPLETED。
 
@@ -1769,9 +1759,8 @@ class Orchestrator:
                 " baseline_annotations, "
                 " tp_count, fp_count, fn_count, tn_count, "
                 " recall_rate, precision_rate, fpr_rate, agent_outcomes, "
-                " breakpoint_distribution, annotation_stats, "
-                " knowledge_recall_stats) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                " breakpoint_distribution, annotation_stats) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE "
                 "eval_mode=VALUES(eval_mode), "
                 "project_id=VALUES(project_id), task_id=VALUES(task_id), "
@@ -1787,8 +1776,7 @@ class Orchestrator:
                 "fpr_rate=VALUES(fpr_rate), "
                 "agent_outcomes=VALUES(agent_outcomes), "
                 "breakpoint_distribution=VALUES(breakpoint_distribution), "
-                "annotation_stats=VALUES(annotation_stats), "
-                "knowledge_recall_stats=VALUES(knowledge_recall_stats)",
+                "annotation_stats=VALUES(annotation_stats)",
                 (
                     evaluation_id,
                     eval_mode or "",
@@ -1806,7 +1794,6 @@ class Orchestrator:
                     _json_dumps(agent_outcomes or {}),
                     _json_dumps(causal_chain.get("cross_attribution_matrix") or {}),
                     _json_dumps(annotation_stats or {}),
-                    _json_dumps(knowledge_recall_stats or {}),
                 ),
             )
 
