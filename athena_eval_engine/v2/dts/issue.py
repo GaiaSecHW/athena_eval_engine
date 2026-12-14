@@ -143,41 +143,6 @@ _FP_CATEGORIES = {
 }
 
 
-def is_label_confirm_knowledge_gap(case: dict) -> bool:
-    """判定「标注前提待确认 + 顶层根因知识缺失」的应不建单 case。
-
-    条件（两个都是，缺一不可）：
-    - 有 session 的链**全部** needs_label_confirmation——分析自己声明
-      「标注前提无法从 session 材料验证，需标注人先确认」；
-    - 顶层根因是 C（查了没得）：修复方向是补充知识库，但**补什么知识
-      取决于未确认的标注前提**（follow_up_questions 指向标注人）——
-      先有鸡还是先有蛋，单不可落地，确认标注后再重新分析建单。
-
-    与 generate_dts_issues 的跳过条件、报告 skipped 清单、
-    /dts/regenerate 的定向清理共用本函数（单一权威源）。
-    """
-    mining = case.get("mining") or {}
-    verify = case.get("verification") or {}
-    active = [c for c in (mining, verify) if c.get("session_chain")]
-    if not active:
-        return False
-    if not all((c.get("label_quality") or {}).get(
-            "needs_label_confirmation") for c in active):
-        return False
-    # 顶层线索候选池与问题单生成同规则：FP 只取挖掘链（验证链回答
-    # 「为什么没拦住」，不顶替 FP 根因）；FN 混池
-    mining_hyps = mining.get("hypotheses") or []
-    if (str(case.get("outcome") or "FP").upper() != "FN"
-            and mining_hyps):
-        pool = mining_hyps
-    else:
-        pool = mining_hyps + (verify.get("hypotheses") or [])
-    if not pool:
-        return False
-    top = _pick_primary_hypothesis(pool)
-    return bool(top and str(top.get("cause_code") or "") == "C")
-
-
 def is_kb_annotation_conflict(case: dict) -> bool:
     """判定「知识库证据与人工标注矛盾」的 case（L4 conflict 态）。
 
@@ -343,7 +308,6 @@ def cleanup_stale_dts_issues(
     ``{eid}_dts_stale_backup_{ts}.json`` 再删除（连带回归记录）：
     - 人工分类「其他非平台工具原因」（责任在平台之外，无修复方）；
     - 人工分类「模型幻觉」且线索全部无平台可落地修复方；
-    - 标注前提待确认且顶层根因知识缺失（is_label_confirm_knowledge_gap）；
     - ``extra_stale_case_ids``：本次因人工标注不足（仅下拉、无具体原因）
       而未启动根因分析的 case，旧行同样清理。
 
@@ -379,8 +343,6 @@ def cleanup_stale_dts_issues(
                 ((r.get("verification") or {}).get("hypotheses") or [])
             if not _has_actionable_fix(hyps):
                 stale_case_ids.add(cid)
-        elif is_label_confirm_knowledge_gap(r):
-            stale_case_ids.add(cid)
     for cid in (extra_stale_case_ids or set()):
         cid = str(cid or "")
         if cid and cid not in generated_case_ids:
@@ -560,10 +522,11 @@ def generate_dts_issues(
     - 证据不足（有 session 的链全部 insufficient_evidence）；
     - 人工分类「其他非平台工具原因」（无条件：责任在平台之外，无修复方）；
     - 人工分类「模型幻觉」且线索全部无平台可落地修复方（条件：分类是
-      现象级粗标签，分析发现可修根因时照常生成）；
-    - 标注前提待确认且顶层根因知识缺失（全部链 needs_label_confirmation
-      + 顶层 C：补什么知识取决于未确认的标注前提，单不可落地——
-      见 is_label_confirm_knowledge_gap）。
+      现象级粗标签，分析发现可修根因时照常生成）。
+
+    标注前提待确认 + 顶层根因知识缺失（C）**不跳过**：人工确认已给出具体
+    误报机制时，缺的是第三方框架行为知识；生成「补充知识」方向单交知识方
+    确认/沉淀，避免静默不建单。
 
     L4 conflict case（知识库证据与人工标注矛盾）**不跳过**：顶层根因
     改为「补充业务知识」的知识方向单（见 _kb_conflict_hypothesis）——
@@ -784,18 +747,9 @@ def generate_dts_issues(
             log("DTS", f"case {cid}: 知识库证据与人工标注矛盾"
                       f"（L4 conflict），顶层根因改为矛盾裁决单"
                       f"（该查没查/知识有误/知识缺失三路裁决，知识方向）")
-        # ── 标注前提待确认 + 顶层根因知识缺失 → 不建单 ──
-        # 全部分析链声明「标注前提无法从 session 材料验证，需标注人先
-        # 确认」，且顶层根因是 C（查了没得）：修复方向是补知识库，但补
-        # 什么知识取决于未确认的标注前提（follow_up_questions 指向标注
-        # 人）——单不可落地。先确认标注，再重新分析建单。
-        # conflict case 豁免：其要补的知识是具体业务事实，不是循环缺失。
-        if not _conflict_hyp and is_label_confirm_knowledge_gap(case):
-            skip_issue_cases.add(cid)
-            log("DTS", f"case {cid}: 标注前提待确认（全链 "
-                      f"needs_label_confirmation）且顶层根因为 C（知识"
-                      f"缺失），先确认标注再分析，跳过问题单生成")
-            continue
+        # 标注前提待确认 + 顶层根因知识缺失（C）仍建单：
+        # 人工确认已给出具体误报机制，缺的是第三方框架行为知识；
+        # 生成「补充知识」方向单，由知识方确认/沉淀，而不是静默不建单。
         # 兼容旧格式：如果没有线索但有 root_causes
         top = None
         if all_hypotheses:

@@ -987,8 +987,7 @@ def regenerate_issues(req: DTSRegenerateRequest):
        + upsert_dts_issues）。UPSERT 按 (evaluation_id, case_id) 更新存活行，
        dts_id / 回归记录 / 人工确认保持不变。
     3. 定向清理：重生成后，该评测下 case 属于分类跳过（其他非平台工具原因 /
-       模型幻觉且无可落地修复方 / 标注前提待确认且顶层根因知识缺失）而
-       **不再生成**的旧行——先备份到
+       模型幻觉且无可落地修复方）而 **不再生成**的旧行——先备份到
        ``{eid}_dts_stale_backup_{ts}.json`` 再删除（连带回归记录）。
        证据不足等其他「无单」原因的旧行不删（历史语义保留）。
        清理在 ``_run_causal_chain`` 内完成（``cleanup_stale_dts_issues``），
