@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from .daily_report import _parse_dt
 from ..infra.db_utils import db_query as _db_query
 from ..infra.log_util import log
-from ...config_loader import HIS_REGION
+from ..infra.env_region import resolve_his_region
 
 _DEFAULT_MONTHS = 6
 _DEFAULT_TOP = 20
@@ -88,7 +88,7 @@ def build_issue_trends(months: int = _DEFAULT_MONTHS,
                     "       confirmed_fp, finished_at "
                     "FROM his_task_summary "
                     "WHERE task_id != '' AND region = %s",
-                    ((HIS_REGION or "").strip().lower(),))
+                    (resolve_his_region(),))
             else:
                 cur.execute(
                     "SELECT pts.department_name, od.path, pts.project_id, "

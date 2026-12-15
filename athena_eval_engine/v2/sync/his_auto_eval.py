@@ -17,7 +17,8 @@ from datetime import datetime, timedelta, timezone
 from ..infra.db_utils import db_query as _db_query
 from ..infra.log_util import log
 from . import auto_eval
-from ...config_loader import DATA_ROOT, HIS_REGION
+from ...config_loader import DATA_ROOT
+from ..infra.env_region import resolve_his_region
 
 _TAG = "HIS_AUTO_EVAL"
 _LAST_RUN_KEY = "his_auto_eval_last_run"
@@ -55,7 +56,7 @@ def _record_last_run(summary: dict) -> None:
 
 
 def _load_candidates(config: dict, project_ids: list[str] | None) -> list[dict]:
-    region = (HIS_REGION or "").strip().lower()
+    region = resolve_his_region()
     cutoff = (_now() - timedelta(days=config["max_finished_days"])) \
         .strftime("%Y-%m-%d 00:00:00")
     sql = (

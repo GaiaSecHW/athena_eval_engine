@@ -10,9 +10,9 @@ import threading
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ...config_loader import EVAL_ENV_NAME, HIS_REGION
 from ...infrastructure import his_client
 from ..infra.db_utils import db_query as _db_query
+from ..infra.env_region import current_env_name, resolve_his_region
 from ..infra.log_util import log
 from ..sync import auto_eval, his_auto_eval, his_sync
 
@@ -33,8 +33,8 @@ def _auto_eval_status() -> dict:
 @router.get("/status")
 def get_status():
     return {
-        "env_name": EVAL_ENV_NAME,
-        "region": HIS_REGION,
+        "env_name": current_env_name(),
+        "region": resolve_his_region(),
         "credential": his_client.credential_status(),
         "pull": his_sync.get_pull_status(),
         "latest": his_sync.latest_pull_info(),
@@ -111,7 +111,7 @@ def auto_eval_status():
 
 @router.get("/tasks")
 def list_tasks(project_id: str = "", limit: int = 1000):
-    region = (HIS_REGION or "").strip().lower()
+    region = resolve_his_region()
     sql = ("SELECT project_id, project_name, task_id, name, region, task_type, "
            "display_status, finished_at, vuln_total, unconfirmed_count, "
            "confirmed_vulnerable, confirmed_not_vulnerable, confirmed_fp, "

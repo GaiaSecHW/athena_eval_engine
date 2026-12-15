@@ -78,10 +78,12 @@ HIS = _cfg.get("his", {})
 HIS_API_URL = os.environ.get(
     "EVAL_HIS_API_URL", HIS.get("api_url", "https://icsl.huawei.com/chimerasite/api")
 ).rstrip("/")
-# 本环境只处理该区任务：green / yellow。默认复用 EVAL_ENV_NAME（如 green/yellow）。
-HIS_REGION = os.environ.get(
-    "EVAL_HIS_REGION", HIS.get("region", EVAL_ENV_NAME)
+# HIS 区域显式配置（green / yellow）。为空时由 System 页的「环境标识」
+# （绿区环境 / 黄区环境）动态推断，见 v2/infra/env_region.py。
+HIS_REGION_CONFIG = os.environ.get(
+    "EVAL_HIS_REGION", HIS.get("region", "")
 ).strip().lower()
+HIS_REGION = HIS_REGION_CONFIG
 HIS_PAGE_SIZE = int(os.environ.get("EVAL_HIS_PAGE_SIZE", HIS.get("page_size", 1000)))
 
 # 小鲁班消息发送接口

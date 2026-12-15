@@ -83,7 +83,7 @@ function render(){
 
   $('view').innerHTML=''+
   '<div class="his-top"><div><div class="his-title">HIS 源</div>'+
-  '<div class="his-sub">上游四类数据（项目 / 任务 / 漏洞列表 / 漏洞明细）来自 '+esc(s.env_name||'')+' '+esc(s.region||'')+'；下游测评流程与平台源一致。</div></div>'+
+  '<div class="his-sub">当前环境：<b>'+esc(s.env_name||'-')+'</b>'+(s.region?('（HIS 区域 '+esc(s.region)+'）'):'（区域未识别）')+'。上游四类数据（项目 / 任务 / 漏洞列表 / 漏洞明细）来自 HIS；下游测评流程与平台源一致。</div></div>'+
   '<div class="his-badge">'+(s.region?('区域：'+esc(s.region)):'区域未配置')+'</div></div>'+
 
   '<div class="his-grid">'+

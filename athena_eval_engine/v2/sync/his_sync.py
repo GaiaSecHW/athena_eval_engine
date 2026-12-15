@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from ..infra.db_utils import db_query as _db_query
 from ..infra.database import connect
 from ..infra.log_util import log
-from ...config_loader import HIS_REGION
+from ..infra.env_region import resolve_his_region
 from ...infrastructure import his_client
 
 _TAG = "HIS_SYNC"
@@ -208,9 +208,11 @@ def _case_row(c: dict) -> dict:
 
 def run_full_pull() -> dict:
     """同步执行一次全量拉取。由 API 在后台线程调用。"""
-    region = (HIS_REGION or "").strip().lower()
+    region = resolve_his_region()
     if not region:
-        raise RuntimeError("未配置本环境区域（EVAL_HIS_REGION 或 EVAL_ENV_NAME）")
+        raise RuntimeError(
+            "未识别本环境区域：请在 System 页把「环境标识」填为 绿区环境/黄区环境，"
+            "或显式配置 EVAL_HIS_REGION=green|yellow")
     if not his_client.has_credential():
         raise his_client.HisNotConfigured("HIS Cookie 未配置，请到 System 页面填写")
 
