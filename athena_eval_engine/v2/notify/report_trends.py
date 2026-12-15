@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from .daily_report import _parse_dt
 from ..infra.db_utils import db_query as _db_query
 from ..infra.log_util import log
+from ...config_loader import HIS_REGION
 
 _DEFAULT_MONTHS = 6
 _DEFAULT_TOP = 20
@@ -60,7 +61,8 @@ def _month_keys(months: int) -> list[str]:
 def build_issue_trends(months: int = _DEFAULT_MONTHS,
                        top: int = _DEFAULT_TOP,
                        department: str = "",
-                       page: int = 1) -> dict:
+                       page: int = 1,
+                       source: str = "platform") -> dict:
     """构建「部门 + 项目 + 月」维度的问题趋势。
 
     ``department`` 按首层部门名过滤；为空时返回全部部门。
@@ -74,17 +76,29 @@ def build_issue_trends(months: int = _DEFAULT_MONTHS,
     month_keys = _month_keys(months)
     month_set = set(month_keys)
 
+    is_his = str(source or "platform").strip().lower() == "his"
+
     def _do(cur):
         try:
-            cur.execute(
-                "SELECT pts.department_name, od.path, pts.project_id, "
-                "       pts.project_name, pts.task_id, pts.vuln_total, "
-                "       pts.confirmed_vulnerable, "
-                "       pts.confirmed_not_vulnerable, pts.confirmed_fp, "
-                "       pts.task_finished_at "
-                "FROM project_task_summary pts "
-                "LEFT JOIN org_department od ON od.id = pts.department_id "
-                "WHERE pts.task_id != ''")
+            if is_his:
+                cur.execute(
+                    "SELECT 'HIS 源' AS department_name, '' AS path, "
+                    "       project_id, project_name, task_id, vuln_total, "
+                    "       confirmed_vulnerable, confirmed_not_vulnerable, "
+                    "       confirmed_fp, finished_at "
+                    "FROM his_task_summary "
+                    "WHERE task_id != '' AND region = %s",
+                    ((HIS_REGION or "").strip().lower(),))
+            else:
+                cur.execute(
+                    "SELECT pts.department_name, od.path, pts.project_id, "
+                    "       pts.project_name, pts.task_id, pts.vuln_total, "
+                    "       pts.confirmed_vulnerable, "
+                    "       pts.confirmed_not_vulnerable, pts.confirmed_fp, "
+                    "       pts.task_finished_at "
+                    "FROM project_task_summary pts "
+                    "LEFT JOIN org_department od ON od.id = pts.department_id "
+                    "WHERE pts.task_id != ''")
             return cur.fetchall()
         except Exception as e:
             log("REPORT", f"问题趋势统计失败: {e}")
@@ -92,8 +106,8 @@ def build_issue_trends(months: int = _DEFAULT_MONTHS,
 
     # 先按「部门 + 项目 + 月」收集窗口内的任务行（不做单任务过滤）
     dept_filter = str(department or "").strip()
-    dept_filter_key = re.sub(r"\s+", "", dept_filter)
-    departments: set[str] = set()
+    dept_filter_key = "" if is_his else re.sub(r"\s+", "", dept_filter)
+    departments: set[str] = {"HIS 源"} if is_his else set()
     task_rows: list[tuple] = []
     for (dept, dept_path, pid, pname, tid, total, vuln, nonvuln, fp,
          finished) in _db_query(_do):
@@ -187,6 +201,7 @@ def build_issue_trends(months: int = _DEFAULT_MONTHS,
     rows.sort(key=lambda r: (r["department_name"], r["project_name"],
                              r["month"]))
     return {"months": month_keys, "rows": rows,
+            "source": "his" if is_his else "platform",
             "departments": sorted(departments),
             "department": dept_filter,
             "page": page, "page_size": top, "pages": pages,

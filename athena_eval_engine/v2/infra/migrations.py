@@ -949,6 +949,81 @@ MIGRATIONS = [
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
         ],
     },
+    {
+        "id": "063_his_snapshot",
+        "desc": "新增 HIS 源快照表：拉取批次、项目、任务统计、漏洞 case 列表"
+                "（按项目整体替换，仅保留最新一代；region 区分绿/黄区）",
+        "sql": [
+            "CREATE TABLE IF NOT EXISTS his_pull_batch ("
+            "  batch_id VARCHAR(64) PRIMARY KEY,"
+            "  region VARCHAR(16) NOT NULL DEFAULT '',"
+            "  status VARCHAR(16) NOT NULL DEFAULT 'running',"
+            "  started_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "  finished_at DATETIME(3) NULL,"
+            "  project_total INT NOT NULL DEFAULT 0,"
+            "  project_ok INT NOT NULL DEFAULT 0,"
+            "  project_failed INT NOT NULL DEFAULT 0,"
+            "  task_total INT NOT NULL DEFAULT 0,"
+            "  case_total INT NOT NULL DEFAULT 0,"
+            "  failed_projects JSON NULL,"
+            "  message TEXT NULL,"
+            "  KEY idx_his_pull_batch_started (started_at)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS his_project ("
+            "  project_id VARCHAR(64) PRIMARY KEY,"
+            "  name VARCHAR(512) NOT NULL DEFAULT '',"
+            "  batch_id VARCHAR(64) NOT NULL DEFAULT '',"
+            "  pulled_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS his_task_summary ("
+            "  task_id VARCHAR(128) PRIMARY KEY,"
+            "  project_id VARCHAR(64) NOT NULL DEFAULT '',"
+            "  project_name VARCHAR(512) NOT NULL DEFAULT '',"
+            "  name VARCHAR(512) NOT NULL DEFAULT '',"
+            "  region VARCHAR(16) NOT NULL DEFAULT '',"
+            "  task_type VARCHAR(64) NOT NULL DEFAULT '',"
+            "  display_status VARCHAR(32) NOT NULL DEFAULT '',"
+            "  created_at VARCHAR(32) NOT NULL DEFAULT '',"
+            "  started_at VARCHAR(32) NOT NULL DEFAULT '',"
+            "  finished_at VARCHAR(32) NOT NULL DEFAULT '',"
+            "  created_by VARCHAR(64) NOT NULL DEFAULT '',"
+            "  source_paths JSON NULL,"
+            "  vuln_total INT NOT NULL DEFAULT 0,"
+            "  unconfirmed_count INT NOT NULL DEFAULT 0,"
+            "  confirmed_vulnerable INT NOT NULL DEFAULT 0,"
+            "  confirmed_not_vulnerable INT NOT NULL DEFAULT 0,"
+            "  confirmed_fp INT NOT NULL DEFAULT 0,"
+            "  confirm_rate DECIMAL(6,4) NOT NULL DEFAULT 0,"
+            "  batch_id VARCHAR(64) NOT NULL DEFAULT '',"
+            "  pulled_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "  KEY idx_his_task_project (project_id),"
+            "  KEY idx_his_task_region (region),"
+            "  KEY idx_his_task_status (display_status),"
+            "  KEY idx_his_task_finished (finished_at)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS his_case ("
+            "  case_id VARCHAR(128) PRIMARY KEY,"
+            "  global_vuln_id VARCHAR(128) NOT NULL DEFAULT '',"
+            "  project_id VARCHAR(64) NOT NULL DEFAULT '',"
+            "  source_task_id VARCHAR(128) NOT NULL DEFAULT '',"
+            "  title VARCHAR(1024) NOT NULL DEFAULT '',"
+            "  summary TEXT NULL,"
+            "  engine_result VARCHAR(32) NOT NULL DEFAULT '',"
+            "  tool_severity VARCHAR(16) NOT NULL DEFAULT '',"
+            "  current_stage VARCHAR(32) NOT NULL DEFAULT '',"
+            "  current_status VARCHAR(32) NOT NULL DEFAULT '',"
+            "  validation_result VARCHAR(32) NOT NULL DEFAULT '',"
+            "  human_confirmation JSON NULL,"
+            "  false_positive_group VARCHAR(32) NOT NULL DEFAULT '',"
+            "  false_positive_reason VARCHAR(255) NOT NULL DEFAULT '',"
+            "  updated_at VARCHAR(32) NOT NULL DEFAULT '',"
+            "  batch_id VARCHAR(64) NOT NULL DEFAULT '',"
+            "  pulled_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "  KEY idx_his_case_task (source_task_id),"
+            "  KEY idx_his_case_project (project_id)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过

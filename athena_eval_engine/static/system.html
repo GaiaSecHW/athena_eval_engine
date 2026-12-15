@@ -55,6 +55,7 @@ async function renderSystem(){
       <button class="btn" onclick="switchSysTab('ds',this)">数据源</button>
       <button class="btn" onclick="switchSysTab('notify',this)">通知</button>
       <button class="btn" onclick="switchSysTab('auto',this)">自动化</button>
+      <button class="btn" onclick="switchSysTab('his',this)">HIS 源</button>
     </div>
     <div class="card" data-sys-tab="run"><h3>系统参数设置</h3>
     <div style="font-size:13px;color:var(--sub);margin-bottom:16px">修改后立即生效并持久化到数据库，Pod 重启后保留配置。</div>
@@ -118,6 +119,20 @@ async function renderSystem(){
       </div>
       <div id="auto_eval_msg" style="font-size:13px;margin-bottom:8px"></div>
       <div id="auto_eval_last" style="padding:14px;border:1px solid var(--bd);border-radius:10px;background:var(--p2);font-size:13px">加载中...</div>
+    </div>
+    <div class="card" style="margin-top:20px" data-sys-tab="his"><h3>HIS 源凭证</h3>
+      <div style="font-size:13px;color:var(--sub);margin-bottom:14px">HIS 无机机 API，仅支持浏览器会话 Cookie。凭证只保存在本进程内存，<b>不写数据库、不写日志、不回显</b>；进程重启后需重新填写。拉取与本区任务在 <b>HIS 源</b> 页面查看。</div>
+      <div id="his_cred_status" style="padding:12px;border:1px solid var(--bd);border-radius:10px;background:var(--p2);font-size:13px;color:var(--sub);margin-bottom:12px">加载中...</div>
+      <div style="font-size:12px;color:var(--sub);margin-bottom:4px">Cookie（整段粘贴）</div>
+      <textarea id="his_cookie" rows="4" autocomplete="off" spellcheck="false" placeholder="粘贴完整的 Cookie 头" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--panel);color:var(--txt);font-family:monospace;font-size:12px"></textarea>
+      <div style="font-size:12px;color:var(--sub);margin:8px 0 4px">X-CSRF-Token</div>
+      <input id="his_csrf" autocomplete="off" placeholder="粘贴 X-CSRF-Token" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--panel);color:var(--txt);font-family:monospace;font-size:12px">
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn g" onclick="saveHisCred()">保存凭证</button>
+        <button class="btn" onclick="clearHisCred()">清除凭证</button>
+        <button class="btn" onclick="go('/his')">打开 HIS 源页面</button>
+      </div>
+      <div id="his_cred_msg" style="font-size:13px;margin-top:8px"></div>
     </div>
     <div class="card" style="margin-top:20px" data-sys-tab="notify"><h3>日报通知配置</h3><div style="font-size:13px;color:var(--sub);margin-bottom:16px">配置每个 agent / 责任方的 WeLink 负责人。未配置或未启用的 owner 不会发送日报。工号格式：拼音首字母+工号（如 w0012345）。</div>
     <div style="margin-bottom:18px;padding:14px;border:1px solid var(--bd);border-radius:10px;background:var(--p2)">
@@ -226,6 +241,7 @@ async function renderSystem(){
   loadNotifyStatus();
   loadNotifyPreview();
   loadAutoEval();
+  loadHisCred();
   loadOrgStatus();
 }
 
@@ -261,6 +277,39 @@ function switchSysTab(tab,btn){
   var bar=$("sys-tabs");
   if(bar){bar.querySelectorAll("button").forEach(function(b){b.classList.remove("g");});}
   if(btn)btn.classList.add("g");
+}
+
+// ── HIS 源凭证（仅内存） ──
+async function loadHisCred(){
+  var el=$("his_cred_status");if(!el)return;
+  try{
+    var d=await jget("/api/v2/his/status");
+    var c=d.credential||{};
+    el.innerHTML='环境：<b>'+esc(d.env_name||'-')+'</b> · 区域：<b>'+esc(d.region||'未配置')+'</b><br>'
+      +'凭证：'+(c.configured?'<span style="color:var(--green)">已配置（更新于 '+esc(c.updated_at||'-')+'，最近成功 '+esc(c.last_ok_at||'-')+'）</span>':'<span style="color:var(--red)">未配置</span>');
+  }catch(e){el.innerHTML='<span style="color:var(--red)">加载失败：'+esc(String(e))+'</span>';}
+}
+async function saveHisCred(){
+  var msg=$("his_cred_msg");
+  var cookie=($("his_cookie")||{}).value||"";
+  var csrf=($("his_csrf")||{}).value||"";
+  if(!cookie.trim()||!csrf.trim()){if(msg)msg.innerHTML='<span style="color:var(--red)">Cookie 与 CSRF Token 都不能为空</span>';return;}
+  if(msg)msg.innerHTML='<span style="color:var(--sub)">保存中…</span>';
+  try{
+    await jpost("/api/v2/his/credential",{cookie:cookie,csrf:csrf});
+    $("his_cookie").value='';$("his_csrf").value='';
+    if(msg)msg.innerHTML='<span style="color:var(--green)">✓ 已保存到进程内存</span>';
+    loadHisCred();
+  }catch(e){if(msg)msg.innerHTML='<span style="color:var(--red)">✗ '+esc(String(e))+'</span>';}
+}
+async function clearHisCred(){
+  var msg=$("his_cred_msg");
+  try{
+    await jdel("/api/v2/his/credential");
+    $("his_cookie").value='';$("his_csrf").value='';
+    if(msg)msg.innerHTML='<span style="color:var(--green)">✓ 已清除</span>';
+    loadHisCred();
+  }catch(e){if(msg)msg.innerHTML='<span style="color:var(--red)">✗ '+esc(String(e))+'</span>';}
 }
 
 // ── 自动创建测评 ──

@@ -77,6 +77,7 @@
         <button class="rb-tab" data-type="weekly">周报</button>
         <button class="rb-tab" data-type="monthly">月报</button>
         <button class="rb-tab" data-type="trend">问题趋势</button>
+        <button class="rb-tab" data-type="trend-his">HIS 问题趋势</button>
       </div>
       <div class="rb-toolbar">
         <select id="rb-period"></select>
@@ -97,7 +98,7 @@
         <select id="rb-trend-dept" class="rb-trend-dept"></select>
       </div>
       <div class="rb-trend-block">
-        <div class="rb-trend-title">部门 · 项目 · 月度误报率与平均每任务漏洞数</div>
+        <div class="rb-trend-title" id="rb-trend-title">部门 · 项目 · 月度误报率与平均每任务漏洞数</div>
         <div class="rb-trend-scroll"><table id="rb-trend-table"><tr><td>加载中…</td></tr></table></div>
         <div class="rb-trend-pager" id="rb-trend-pager"></div>
       </div>
@@ -107,7 +108,7 @@
 <script>
 renderNav('/reports');
 
-var RB = {type:'daily', key:'', loading:false, trendLoaded:false};
+var RB = {type:'daily', key:'', loading:false, trendLoaded:{}, trendSource:'platform'};
 
 function rbPct(v){ return (v===null||v===undefined)?'—':(Number(v)*100).toFixed(1)+'%'; }
 function rbDiff(cur, prev, higherIsBetter){
@@ -200,10 +201,15 @@ document.getElementById('rb-tabs').addEventListener('click',function(ev){
   var type=b.getAttribute('data-type');
   var reportPane=document.getElementById('rb-report-pane');
   var trendPane=document.getElementById('rb-trend-pane');
-  if(type==='trend'){
+  if(type==='trend'||type==='trend-his'){
+    RB.trendSource = type==='trend-his' ? 'his' : 'platform';
+    RB_TREND_DEPT = RB.trendSource==='his' ? '' : '内部网络安全实验室';
     reportPane.style.display='none';
     trendPane.style.display='';
-    if(!RB.trendLoaded){ RB.trendLoaded=true; rbLoadTrends(); }
+    if(!RB.trendLoaded[RB.trendSource]){
+      RB.trendLoaded[RB.trendSource]=true;
+      rbLoadTrends(RB_TREND_DEPT,1);
+    }
     return;
   }
   trendPane.style.display='none';
@@ -252,8 +258,12 @@ async function rbLoadTrends(dept, page){
   if(!p||p<1) p=1;
   RB_TREND_DEPT=dept; RB_TREND_PAGE=p;
   try{
-    var url='/api/v2/report-board/trends?months=6&top=20&page='+p;
+    var url='/api/v2/report-board/trends?months=6&top=20&page='+p
+      +'&source='+encodeURIComponent(RB.trendSource||'platform');
     if(dept) url+='&department='+encodeURIComponent(dept);
+    var _tt=document.getElementById('rb-trend-title');
+    if(_tt) _tt.textContent = (RB.trendSource==='his' ? 'HIS 源 · 项目 · ' : '部门 · 项目 · ')
+      + '月度误报率与平均每任务漏洞数';
     var d=await jget(url);
     var rows=d.rows||[], months=d.months||[];
     var list=(d.departments||[]).slice();

@@ -14,6 +14,7 @@ from .report import router as report_router
 from .notify import router as notify_router
 from .report_board import router as report_board_router
 from .vuln_cards import router as vuln_cards_router
+from .his import router as his_router
 
 _STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "static")
 
@@ -28,6 +29,7 @@ def create_v2_app(app: FastAPI):
     app.include_router(notify_router)
     app.include_router(report_board_router)
     app.include_router(vuln_cards_router)
+    app.include_router(his_router)
 
     # 静态库（config.js/app.js/app.css）无缓存指纹——no-cache 强制浏览器
     # 每次按 ETag/Last-Modified 重新校验，避免发布后仍用旧标签/旧逻辑

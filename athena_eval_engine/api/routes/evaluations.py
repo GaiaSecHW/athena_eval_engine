@@ -305,7 +305,8 @@ class CreateRequest(BaseModel):
     evaluation_name: str | None = None
     kg_project_id: str = ""
     kg_task_id: str = ""
-    benchmark_source: str = "vuln_center"  # "vbench_zip" | "vuln_center"
+    source: str = "platform"  # platform | his（HIS 只能由系统自动发起）
+    benchmark_source: str = "vuln_center"  # "vbench_zip" | "vuln_center" | "his"
     benchmark_set_id: str | None = None  # 默认=kg_project_id
     vc_source_task_id: str | None = None
     eval_mode: str = "dev"  # "dev"（开发态） | "runtime"（运行态）
@@ -817,6 +818,11 @@ def _slot_lock(task_id: str, eval_mode: str) -> threading.Lock:
 
 @app.post("/api/v1/evaluations")
 def create_evaluation(req: CreateRequest):
+    # HIS 源只能由系统自动测评创建，界面/接口均不允许手工新建
+    if str(req.source or "platform").strip().lower() == "his":
+        raise HTTPException(
+            status_code=400,
+            detail="HIS 源只能由系统自动发起测评，不支持通过新建测评页面创建")
     # 槽位锁内完成「校验 + 写库 + 提交」：快速双击/并发重复创建
     # 在锁上排队，第二个的槽位门禁必命中第一个的写入
     with _slot_lock(req.kg_task_id, req.eval_mode):
@@ -833,6 +839,7 @@ def create_evaluation(req: CreateRequest):
                                        evaluation_name=req.evaluation_name,
                                        kg_project_id=req.kg_project_id,
                                        kg_task_id=req.kg_task_id,
+                                       source=req.source,
                                        benchmark_source=req.benchmark_source,
                                        benchmark_set_id=req.benchmark_set_id,
                                        vc_source_task_id=req.vc_source_task_id,

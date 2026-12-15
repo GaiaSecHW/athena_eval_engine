@@ -111,6 +111,8 @@ def get_evaluation(evaluation_id: str):
         if row[9]:
             cfg = _json.loads(row[9]) if isinstance(row[9], str) else row[9]
             manifest = cfg.get("manifest", {})
+            result["source"] = manifest.get("source", "platform")
+            result["his_pulled_at"] = manifest.get("his_pulled_at", "")
             result["benchmark_source"] = manifest.get("benchmark_source", "vuln_center")
             result["eval_mode"] = manifest.get("eval_mode", "dev")
             result["vc_source_project_name"] = manifest.get("vc_source_project_name", "")
@@ -118,7 +120,9 @@ def get_evaluation(evaluation_id: str):
             # 任务是否已从平台删除（与列表/漏洞中心同一口径）
             _pid = manifest.get("kg_project_id") or ""
             _tid = manifest.get("kg_task_id") or ""
-            if _pid and _tid:
+            if manifest.get("source") == "his":
+                result["task_deleted"] = False
+            elif _pid and _tid:
                 try:
                     from ...application.platform_service import is_task_alive
                     result["task_deleted"] = not is_task_alive(_pid, _tid)

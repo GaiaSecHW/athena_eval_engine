@@ -804,6 +804,7 @@ class Orchestrator:
         kg_project_id = manifest.get("kg_project_id", "")
         kg_task_id = manifest.get("kg_task_id", "")
         bm_source = manifest.get("benchmark_source", "vbench_zip")
+        source = manifest.get("source", "platform")
         benchmark_set_id = manifest.get("benchmark_set_id", "BS001")
         vc_source_task_id = manifest.get("vc_source_task_id")
         eval_mode = manifest.get("eval_mode", "dev")
@@ -815,8 +816,12 @@ class Orchestrator:
         # 基线为空时，用于说明具体原因（区分服务故障 vs 数据未就绪）
         baseline_hint = ""
 
-        # ── 获取原始数据：从告警中心取挖掘 agent 上报的全部 case ──
-        if kg_project_id and kg_task_id:
+        # ── 获取原始数据：HIS 从快照读；平台从告警中心取 ──
+        if source == "his":
+            from .his_ingest import load_alert_data
+            alert_center_data = load_alert_data(kg_project_id, kg_task_id)
+            log("INGEST", f"原始数据(HIS 快照): {alert_center_data.get('total', 0)} 条 case")
+        elif kg_project_id and kg_task_id:
             try:
                 from ..infra.vuln_center_client import (
                     get_alert_center_summary,
@@ -844,7 +849,23 @@ class Orchestrator:
                 ) from e
 
         # ── 取基线 case 详情 ──
-        if bm_source == "vuln_center":
+        if source == "his":
+            # HIS 只有运行态：基线 = 同任务的人工确认 case；详情测评启动时拉，
+            # Cookie 失效直接抛错 → 评测 FAILED（不降级成空基线）。
+            from ...infrastructure import his_client
+            from .his_ingest import build_baseline
+            runtime_baseline = True
+            try:
+                case_details = build_baseline(benchmark_set_id, kg_task_id)
+            except his_client.HisAuthExpired as e:
+                raise ValueError(
+                    f"HIS Cookie 已失效，请到 System 页面更新后手工重试: {e}") from e
+            log("INGEST", f"基线数据(HIS 人工确认): {len(case_details)} 条")
+            if not case_details:
+                baseline_hint = (
+                    "HIS 快照中没有该任务的人工确认 case。"
+                    "请先在 HIS 完成人工确认，再全量拉取后重试。")
+        elif bm_source == "vuln_center":
             from ..infra.vuln_center_client import (
                 _case_to_benchmark, get_alert_center_summary,
             )

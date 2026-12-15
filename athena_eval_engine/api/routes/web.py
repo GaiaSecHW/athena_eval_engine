@@ -89,6 +89,12 @@ def reports_board_page():
     return _page("reports.html")
 
 
+@router.get("/his", response_class=HTMLResponse)
+def his_page():
+    """HIS 源：手工 Cookie + 全量拉取 + 自动测评（与平台任务详情并列）。"""
+    return _page("his.html")
+
+
 _TERMINAL_STATUSES = (
     "COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED",
     "CANCELLED", "CANCEL_REQUESTED", "CANCELLING",

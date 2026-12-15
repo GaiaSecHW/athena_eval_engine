@@ -73,6 +73,17 @@ EVAL_PUBLIC_URL = os.environ.get(
 # 环境标识（green / yellow），日报标题用；系统设置页可覆盖
 EVAL_ENV_NAME = os.environ.get("EVAL_ENV_NAME", "")
 
+# HIS 源（icsl.huawei.com/chimerasite）— 无机机 API，仅 System 页手工填 Cookie
+HIS = _cfg.get("his", {})
+HIS_API_URL = os.environ.get(
+    "EVAL_HIS_API_URL", HIS.get("api_url", "https://icsl.huawei.com/chimerasite/api")
+).rstrip("/")
+# 本环境只处理该区任务：green / yellow。默认复用 EVAL_ENV_NAME（如 green/yellow）。
+HIS_REGION = os.environ.get(
+    "EVAL_HIS_REGION", HIS.get("region", EVAL_ENV_NAME)
+).strip().lower()
+HIS_PAGE_SIZE = int(os.environ.get("EVAL_HIS_PAGE_SIZE", HIS.get("page_size", 1000)))
+
 # 小鲁班消息发送接口
 XIAOLUBAN_URL = os.environ.get(
     "XIAOLUBAN_URL", "http://xiaoluban.rnd.huawei.com:80/")

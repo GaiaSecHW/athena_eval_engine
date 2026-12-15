@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HIS 源</title>
+<script>
+(function(){
+  var _p=location.pathname;
+  var _ing=(_p==='/eval'||_p.indexOf('/eval/')===0)?'/eval':'';
+  var _lib=_ing+'/static/lib/';
+  document.write('<link rel="stylesheet" href="'+_lib+'app.css">');
+  document.write('<script src="'+_lib+'config.js"><\/script>');
+  document.write('<script src="'+_lib+'app.js"><\/script>');
+})();
+</script>
+<style>
+.his-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--bd)}
+.his-title{font-size:20px;font-weight:700}
+.his-sub{font-size:12px;color:var(--sub);margin-top:3px}
+.his-badge{padding:2px 9px;border-radius:8px;font-size:12px;font-weight:600;background:#eef2ff;color:#4f46e5}
+.his-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px}
+@media(max-width:900px){.his-grid{grid-template-columns:1fr}}
+.his-kv{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:4px 0;border-bottom:1px dashed var(--bd)}
+.his-kv:last-child{border-bottom:none}
+.his-note{font-size:12px;color:var(--sub);line-height:1.6}
+.his-input{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--panel);color:var(--txt);font-family:monospace;font-size:12px}
+.his-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.his-table th,.his-table td{padding:7px 8px;border-bottom:1px solid var(--bd);text-align:left;white-space:nowrap}
+.his-table th{color:var(--sub);font-weight:600;background:var(--p2)}
+.his-table tr:hover td{background:var(--p2)}
+.his-task{max-width:240px;overflow:hidden;text-overflow:ellipsis}
+.his-msg{font-size:13px;margin-top:8px}
+.his-err{color:var(--red)}
+.his-ok{color:var(--green)}
+.his-warn{color:var(--amber)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title" onclick="go('/')">奇美拉测评平台</div>
+    <nav>
+      <button class="ghost nav-item" onclick="go('/')">首页</button>
+      <button class="ghost nav-item" onclick="go('/evals')">评测</button>
+      <button class="ghost nav-item" onclick="go('/dts')">问题单</button>
+      <button class="ghost nav-item" onclick="go('/report')">平台任务详情</button>
+      <button class="ghost nav-item" onclick="go('/reports')">报表看板</button>
+      <button class="ghost nav-item" data-route="his" onclick="go('/his')">HIS 源</button>
+    </nav>
+    <div class="sp"></div>
+    <button class="ghost" onclick="go('/create')">+ 新建评测</button>
+    <button class="ghost" id="theme-btn" onclick="toggleTheme()">🌙</button>
+  </header>
+  <main><div id="view" class="page-body"></div></main>
+</div>
+<script>
+renderNav('/his');
+
+var _status=null;
+var _pollTimer=null;
+
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function pct(v){return (v==null||isNaN(v))?'-':(Number(v)*100).toFixed(1)+'%';}
+
+async function loadStatus(){
+  try{_status=await jget('/api/v2/his/status');}catch(e){$('view').innerHTML='<div class="card">加载失败：'+esc(e.message)+'</div>';return;}
+  render();
+  if(_status.pull && _status.pull.running){schedulePoll();}
+  loadTasks();
+}
+
+function render(){
+  var s=_status||{}, c=s.credential||{}, p=s.pull||{}, l=s.latest||{}, a=s.auto_eval||{};
+  var credText = c.configured
+    ? '<span class="his-ok">已配置</span>（更新于 '+esc(c.updated_at||'-')+'，最近成功 '+esc(c.last_ok_at||'-')+'）'
+    : '<span class="his-err">未配置</span>';
+  var pullText = p.running
+    ? '拉取中：'+esc(p.phase||'')+' '+esc(p.project_index||0)+'/'+esc(p.project_total||0)+' · 任务 '+esc(p.task_total||0)+' · case '+esc(p.case_total||0)
+    : (l.batch_id ? ('最近批次 '+esc(l.batch_id)+' · '+esc(l.status||'')+' · 项目 '+esc(l.project_ok||0)+'/'+esc(l.project_total||0)+' · 任务 '+esc(l.task_total||0)+' · case '+esc(l.case_total||0)+' · '+esc(l.finished_at||'-')) : '尚无拉取记录');
+  var failed=(l.failed_projects||[]).map(function(f){return esc(f.project_name||f.project_id)+'：'+esc(f.error||'');}).join('<br>');
+  var ar=a.last_run||{};
+
+  $('view').innerHTML=''+
+  '<div class="his-top"><div><div class="his-title">HIS 源</div>'+
+  '<div class="his-sub">上游四类数据（项目 / 任务 / 漏洞列表 / 漏洞明细）来自 '+esc(s.env_name||'')+' '+esc(s.region||'')+'；下游测评流程与平台源一致。</div></div>'+
+  '<div class="his-badge">'+(s.region?('区域：'+esc(s.region)):'区域未配置')+'</div></div>'+
+
+  '<div class="his-grid">'+
+  '<div class="card"><h3>Cookie 凭证</h3>'+
+  '<div class="his-note">HIS 无机机 API，仅支持浏览器会话 Cookie。凭证只保存在本进程内存，不写数据库、不写日志；进程重启后需重新填写。</div>'+
+  '<div class="his-kv" style="margin-top:10px"><span>状态</span><span>'+credText+'</span></div>'+
+  '<div class="his-note" style="margin-top:10px">凭证统一在<b>系统设置 → HIS 源</b> 中填写/清除，本页面不提供输入框。</div>'+
+  '<div style="margin-top:10px"><button class="btn" onclick="go(\'/system\')">去系统页配置</button></div>'+
+  '<div id="cred-msg" class="his-msg"></div></div>'+
+
+  '<div class="card"><h3>全量拉取</h3>'+
+  '<div class="his-note">一次拉回全部项目与本区任务，再拉取各项目漏洞列表；按项目整体替换，失败项目保留上一代数据。成功后自动跑一轮测评。</div>'+
+  '<div class="his-kv" style="margin-top:10px"><span>进度</span><span>'+pullText+'</span></div>'+
+  (failed?('<div class="his-note his-err" style="margin-top:8px">失败项目：<br>'+failed+'</div>'):'')+
+  '<div style="margin-top:10px;display:flex;gap:8px"><button class="btn g" onclick="startPull()" '+(p.running?'disabled':'')+'>全量拉取</button></div>'+
+  '<div id="pull-msg" class="his-msg"></div></div>'+
+
+  '<div class="card"><h3>自动测评</h3>'+
+  '<div class="his-note">复用系统「自动化」配置：确认率 ≥ '+pct(a.min_confirm_rate)+'、误报率 ≥ '+pct(a.min_fpr)+'、任务结束 ≤ '+esc(a.max_finished_days||'-')+' 天。HIS 仅运行态，且只对本区、本次成功项目触发。</div>'+
+  '<div class="his-kv" style="margin-top:10px"><span>开关</span><span>'+(a.enabled?'<span class="his-ok">开启</span>':'<span class="his-warn">关闭</span>')+'</span></div>'+
+  '<div class="his-kv"><span>上次运行</span><span>'+esc(ar.at||'-')+' · 候选 '+esc(ar.candidates||0)+' · 创建 '+esc(ar.created||0)+' · 跳过 '+esc(ar.skipped||0)+'</span></div>'+
+  '<div style="margin-top:10px"><button class="btn" onclick="runAuto()">立即再跑一轮</button></div>'+
+  '<div id="auto-msg" class="his-msg"></div></div>'+
+
+  '<div class="card"><h3>快照概览</h3>'+
+  '<div class="his-kv"><span>最近拉取</span><span>'+esc(l.finished_at||l.started_at||'-')+'</span></div>'+
+  '<div class="his-kv"><span>任务 / case</span><span>'+esc(l.task_total||0)+' / '+esc(l.case_total||0)+'</span></div>'+
+  '<div class="his-kv"><span>数据时间</span><span>pulled_at '+esc(l.finished_at||'-')+'</span></div></div>'+
+  '</div>'+
+
+  '<div class="card"><h3>本区任务</h3><div id="task-list" class="his-note">加载中…</div></div>'+
+  '<div class="card" id="case-card" style="display:none"><h3 id="case-title">漏洞列表</h3><div id="case-list"></div></div>';
+}
+
+async function loadTasks(){
+  var el=$('task-list'); if(!el)return;
+  try{
+    var d=await jget('/api/v2/his/tasks?limit=1000');
+    var rows=d.tasks||[];
+    if(!rows.length){el.innerHTML='<div class="his-note">快照中暂无本区任务，请先全量拉取。</div>';return;}
+    var h='<div style="overflow:auto"><table class="his-table"><thead><tr>'+
+      '<th>项目</th><th>任务</th><th>类型</th><th>状态</th><th>结束时间</th><th>漏洞</th><th>确认漏洞</th><th>误报</th><th>确认率</th><th></th>'+
+      '</tr></thead><tbody>';
+    rows.forEach(function(t){
+      h+='<tr><td>'+esc(t.project_name||t.project_id)+'</td>'+
+         '<td class="his-task" title="'+esc(t.name)+'">'+esc(t.name)+'</td>'+
+         '<td>'+esc(t.task_type)+'</td><td>'+esc(t.display_status)+'</td>'+
+         '<td>'+esc(t.finished_at||'-')+'</td><td>'+esc(t.vuln_total)+'</td>'+
+         '<td>'+esc(t.confirmed_vulnerable)+'</td><td>'+esc(t.confirmed_fp)+'</td>'+
+         '<td>'+pct(t.confirm_rate)+'</td>'+
+         '<td><button class="btn" onclick="showCases(\''+esc(t.task_id)+'\',\''+esc(t.name)+'\')">漏洞</button></td></tr>';
+    });
+    h+='</tbody></table></div>';
+    el.innerHTML=h;
+  }catch(e){el.innerHTML='<span class="his-err">加载失败：'+esc(e.message)+'</span>';}
+}
+
+async function showCases(taskId,name){
+  var card=$('case-card');card.style.display='';
+  $('case-title').textContent='漏洞列表 · '+(name||taskId);
+  $('case-list').innerHTML='加载中…';
+  try{
+    var d=await jget('/api/v2/his/cases?task_id='+encodeURIComponent(taskId));
+    var rows=d.cases||[];
+    if(!rows.length){$('case-list').innerHTML='<div class="his-note">无 case</div>';return;}
+    var h='<div style="overflow:auto"><table class="his-table"><thead><tr><th>标题</th><th>引擎结果</th><th>等级</th><th>人工确认</th><th>误报组</th><th>更新时间</th></tr></thead><tbody>';
+    rows.forEach(function(c){
+      var hc=c.human_confirmation||{};
+      h+='<tr><td class="his-task" title="'+esc(c.title)+'">'+esc(c.title)+'</td>'+
+         '<td>'+esc(c.engine_result)+'</td><td>'+esc(c.tool_severity)+'</td>'+
+         '<td>'+esc(hc.result||'未确认')+(hc.summary?(' · '+esc(hc.summary)):'')+'</td>'+
+         '<td>'+esc(c.false_positive_group||'-')+'</td><td>'+esc(c.updated_at||'-')+'</td></tr>';
+    });
+    h+='</tbody></table></div>';
+    $('case-list').innerHTML=h;
+  }catch(e){$('case-list').innerHTML='<span class="his-err">加载失败：'+esc(e.message)+'</span>';}
+}
+
+async function startPull(){
+  var msg=$('pull-msg');
+  try{await jpost('/api/v2/his/pull',{});msg.innerHTML='<span class="his-note">已启动，拉取中…</span>';schedulePoll();}
+  catch(e){msg.innerHTML='<span class="his-err">启动失败：'+esc(e.message)+'</span>';}
+}
+
+async function runAuto(){
+  var msg=$('auto-msg');
+  try{await jpost('/api/v2/his/auto-eval/run',{});msg.innerHTML='<span class="his-note">已触发，执行中…</span>';setTimeout(loadStatus,2000);}
+  catch(e){msg.innerHTML='<span class="his-err">触发失败：'+esc(e.message)+'</span>';}
+}
+
+function schedulePoll(){
+  if(_pollTimer)clearTimeout(_pollTimer);
+  _pollTimer=setTimeout(async function(){
+    try{_status=await jget('/api/v2/his/status');render();}catch(e){}
+    if(_status&&_status.pull&&_status.pull.running){schedulePoll();}
+    else{loadTasks();}
+  },3000);
+}
+
+loadStatus();
+</script>
+</body>
+</html>

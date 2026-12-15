@@ -72,7 +72,8 @@ def get_snapshot(period_type: str = "daily", period_key: str = ""):
 
 @router.get("/trends")
 def issue_trends(months: int = 6, top: int = 20,
-                 department: str = "", page: int = 1):
+                 department: str = "", page: int = 1,
+                 source: str = "platform"):
     """问题趋势：部门 + 项目 + 月的误报率 / 平均每任务漏洞数。
 
     ``department`` 按首层部门名过滤，空则返回全部部门；
@@ -80,7 +81,8 @@ def issue_trends(months: int = 6, top: int = 20,
     """
     try:
         return build_issue_trends(
-            months=months, top=top, department=department, page=page)
+            months=months, top=top, department=department, page=page,
+            source=source)
     except Exception as e:
         raise HTTPException(status_code=500,
                             detail=f"问题趋势统计失败: {e}")

@@ -128,7 +128,8 @@ const NAV_ITEMS = [
   {route:"home", path:"/", label:"首页"},
   {route:"evals", path:"/evals", label:"评测"},
   {route:"dts", path:"/dts", label:"问题单"},
-  {route:"report", path:"/report", label:"平台任务详情"}
+  {route:"report", path:"/report", label:"平台任务详情"},
+  {route:"his", path:"/his", label:"HIS 源"}
 ];
 const NAV_RIGHT = [
   {route:"create", path:"/create", label:"+ 新建评测"},

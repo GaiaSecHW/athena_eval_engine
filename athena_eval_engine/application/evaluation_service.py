@@ -96,8 +96,10 @@ class CreateRequest:
     # 项目
     kg_project_id: str = ""
     kg_task_id: str = ""
+    # 数据来源：platform（平台）/ his（HIS 源，仅自动测评）
+    source: str = "platform"
     # 基线来源
-    benchmark_source: str = "vuln_center"  # "vbench_zip" | "vuln_center"
+    benchmark_source: str = "vuln_center"  # "vbench_zip" | "vuln_center" | "his"
     benchmark_set_id: str | None = None  # vuln_center: 漏洞中心项目ID; vbench_zip: V-Bench set ID; 默认=kg_project_id
     vc_source_task_id: str | None = None  # 漏洞中心 source_task_id（可选）
     # 评测模式
@@ -182,7 +184,30 @@ def create(req: CreateRequest):
     vbench_project_name = ""
     vc_source_project_name = ""
     vc_source_task_name = ""
-    if req.benchmark_source == "vuln_center":
+    his_pulled_at = ""
+    if req.source == "his":
+        try:
+            from ..v2.infra.db_utils import db_query as _dq
+
+            def _names(cur):
+                cur.execute("SELECT name, pulled_at FROM his_project "
+                            "WHERE project_id=%s", (req.benchmark_set_id,))
+                row = cur.fetchone()
+                pname = (row[0] if row else "") or ""
+                ppulled = str(row[1] or "") if row else ""
+                cur.execute("SELECT project_name, name, pulled_at "
+                            "FROM his_task_summary WHERE task_id=%s",
+                            (req.kg_task_id,))
+                trow = cur.fetchone()
+                return (pname, (trow[1] if trow else ""),
+                        (trow[0] if trow else pname),
+                        (str(trow[2]) if trow else ppulled) or ppulled)
+            _pname, _tname, _tpname, his_pulled_at = _dq(_names)
+            vc_source_project_name = _pname or _tpname or ""
+            vc_source_task_name = _tname
+        except Exception:
+            pass
+    elif req.benchmark_source == "vuln_center":
         # 漏洞中心：benchmark_set_id=项目ID, vc_source_task_id=任务ID
         try:
             for p in ps.get_projects():
@@ -221,6 +246,8 @@ def create(req: CreateRequest):
     manifest = {"entries": entries,
                 "kg_project_id": req.kg_project_id,
                 "kg_task_id": req.kg_task_id,
+                "source": req.source,
+                "his_pulled_at": his_pulled_at,
                 "benchmark_source": req.benchmark_source,
                 "benchmark_set_id": req.benchmark_set_id,
                 "vc_source_task_id": req.vc_source_task_id,
