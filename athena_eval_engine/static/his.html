@@ -45,11 +45,14 @@
 .his-pager button{padding:5px 12px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px;cursor:pointer}
 .his-pager button:disabled{opacity:.4;cursor:default}
 .his-pager select{padding:5px 8px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px}
-.his-filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
-.his-filters input[type=text],.his-filters select,.his-filters input[type=date]{padding:6px 9px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12.5px}
-.his-filters input[type=text]{width:165px}
-.his-filters input[type=date]{width:130px}
-.his-filters label{display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--sub);white-space:nowrap}
+.his-filters{display:flex;gap:6px;flex-wrap:nowrap;align-items:center;margin-bottom:10px;overflow-x:auto;padding-bottom:2px}
+.his-filters input[type=text],.his-filters select,.his-filters input[type=date]{padding:6px 8px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12.5px}
+.his-filters input[type=text]{flex:1 1 100px;min-width:88px;width:auto}
+.his-filters input[type=date]{width:118px;flex:0 0 auto}
+.his-filters select{flex:0 0 auto;max-width:140px}
+.his-filters label{display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--sub);white-space:nowrap;flex:0 0 auto}
+.his-filters>span{flex:0 0 auto}
+.his-filters>button{flex:0 0 auto}
 </style>
 </head>
 <body>

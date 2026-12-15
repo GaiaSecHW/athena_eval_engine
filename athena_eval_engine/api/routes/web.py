@@ -208,11 +208,13 @@ def _list_evaluations_sync(page: int, page_size: int, offset: int,
         rows = cur.fetchall()
         evals = []
         task_pairs: list[tuple[str, str]] = []
+        sources: list[str] = []
         for r in rows:
             kg_proj = kg_task = ""
             kg_proj_id = kg_task_id = ""
             kg_proj_name = kg_task_name = ""
             bm_source = ""
+            source = "platform"
             eval_mode = "dev"
             vbench_project_name = ""
             vc_source_project_name = ""
@@ -222,6 +224,7 @@ def _list_evaluations_sync(page: int, page_size: int, offset: int,
                     cfg = json.loads(r[5])
                     manifest = cfg.get("manifest", {})
                     bm_source = manifest.get("benchmark_source", "vbench_zip")
+                    source = manifest.get("source", "platform")
                     eval_mode = manifest.get("eval_mode", "dev")
                     vbench_project_name = manifest.get("vbench_project_name", "")
                     vc_source_project_name = manifest.get("vc_source_project_name", "")
@@ -237,7 +240,9 @@ def _list_evaluations_sync(page: int, page_size: int, offset: int,
                 except (json.JSONDecodeError, TypeError):
                     pass
             task_pairs.append((kg_proj_id, kg_task_id))
+            sources.append(source)
             evals.append({"evaluation_id": r[0], "name": r[1], "status": r[2],
+                          "source": source,
                           "benchmark_set_id": r[3],
                           "created_at": r[4].isoformat() if r[4] else "",
                           "kg_project": kg_proj_name, "kg_task": kg_task_name,
@@ -256,8 +261,8 @@ def _list_evaluations_sync(page: int, page_size: int, offset: int,
             from ...application.platform_service import filter_alive_tasks
             from ...infrastructure.log_util import log as _log
             by_proj: dict[str, set[str]] = {}
-            for pid, tid in task_pairs:
-                if pid and tid:
+            for (pid, tid), src in zip(task_pairs, sources):
+                if src != "his" and pid and tid:
                     by_proj.setdefault(pid, set()).add(tid)
             alive_by_proj: dict[str, set[str]] = {}
             if by_proj:
@@ -275,9 +280,12 @@ def _list_evaluations_sync(page: int, page_size: int, offset: int,
                 with ThreadPoolExecutor(max_workers=min(8, len(by_proj))) as pool:
                     for pid, alive_ids in pool.map(_check_alive, list(by_proj.items())):
                         alive_by_proj[pid] = alive_ids
-            for ev, (pid, tid) in zip(evals, task_pairs):
-                ev["task_deleted"] = bool(
-                    pid and tid and tid not in alive_by_proj.get(pid, set()))
+            for ev, (pid, tid), src in zip(evals, task_pairs, sources):
+                if src == "his":
+                    ev["task_deleted"] = False
+                else:
+                    ev["task_deleted"] = bool(
+                        pid and tid and tid not in alive_by_proj.get(pid, set()))
         else:
             for ev in evals:
                 ev["task_deleted"] = False
@@ -400,25 +408,27 @@ def _eval_alive_status_sync(eids: list[str]) -> dict[str, bool]:
             f"WHERE e.evaluation_id IN ({placeholders})",
             tuple(eids),
         )
-        pairs: list[tuple[str, str, str]] = []
+        pairs: list[tuple[str, str, str, str]] = []
         for eid, cfg in cur.fetchall():
             pid = tid = ""
+            source = "platform"
             if cfg:
                 try:
                     manifest = (json.loads(cfg) or {}).get("manifest", {})
                     pid = manifest.get("kg_project_id") or ""
                     tid = manifest.get("kg_task_id") or ""
+                    source = manifest.get("source", "platform")
                 except (json.JSONDecodeError, TypeError):
                     pass
-            pairs.append((eid, pid, tid))
+            pairs.append((eid, pid, tid, source))
     finally:
         conn.close()
 
     from ...application.platform_service import filter_alive_tasks
     from ...infrastructure.log_util import log as _log
     by_proj: dict[str, set[str]] = {}
-    for _, pid, tid in pairs:
-        if pid and tid:
+    for _, pid, tid, source in pairs:
+        if source != "his" and pid and tid:
             by_proj.setdefault(pid, set()).add(tid)
     alive_by_proj: dict[str, set[str]] = {}
     if by_proj:
@@ -438,8 +448,9 @@ def _eval_alive_status_sync(eids: list[str]) -> dict[str, bool]:
                 alive_by_proj[pid] = alive_ids
 
     return {
-        eid: bool(pid and tid and tid not in alive_by_proj.get(pid, set()))
-        for eid, pid, tid in pairs
+        eid: (False if source == "his" else
+              bool(pid and tid and tid not in alive_by_proj.get(pid, set())))
+        for eid, pid, tid, source in pairs
     }
 
 
