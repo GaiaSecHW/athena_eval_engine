@@ -265,6 +265,7 @@ def list_cases(task_id: str = "", project_id: str = "", limit: int = 500):
     params.append(max(1, min(int(limit), 2000)))
 
     def _do(cur):
+        cur.execute(sql, params)
         cols = ["case_id", "project_id", "source_task_id", "title",
                 "engine_result", "tool_severity", "human_confirmation",
                 "false_positive_group", "updated_at"]

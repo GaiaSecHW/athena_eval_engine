@@ -41,10 +41,11 @@
 .his-warn{color:var(--amber)}
 /* #view 的基础样式是 overflow:hidden，这里恢复页面级纵向滚动 */
 #view.page-body{overflow-y:auto;display:block}
-.his-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:10px;font-size:12px;color:var(--sub);flex-wrap:wrap}
-.his-pager button{padding:5px 12px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px;cursor:pointer}
+.his-pager{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:10px;font-size:12px;color:var(--sub);flex-wrap:nowrap;white-space:nowrap;overflow-x:auto}
+.his-pager>span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex:0 0 auto}
+.his-pager button{padding:5px 12px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px;cursor:pointer;flex:0 0 auto}
 .his-pager button:disabled{opacity:.4;cursor:default}
-.his-pager select{padding:5px 8px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px}
+.his-pager select{padding:5px 8px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px;min-width:72px;flex:0 0 auto}
 .his-filters{display:flex;gap:6px;flex-wrap:nowrap;align-items:center;margin-bottom:10px;overflow-x:auto;padding-bottom:2px}
 .his-filters input[type=text],.his-filters select,.his-filters input[type=date]{padding:6px 8px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12.5px}
 .his-filters input[type=text]{flex:1 1 100px;min-width:88px;width:auto}
@@ -170,7 +171,11 @@ function render(){
     '<button class="btn" onclick="resetTaskFilters()">重置</button>'+
   '</div>'+
   '<div id="task-list" class="his-note">加载中…</div></div>'+
-  '<div class="card" id="case-card" style="display:none"><h3 id="case-title">漏洞列表</h3><div id="case-list"></div></div>';
+  '<div class="card" id="case-card" style="display:none">'+
+  '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">'+
+  '<h3 id="case-title" style="margin:0">漏洞列表</h3>'+
+  '<button class="btn" style="font-size:12px;padding:2px 10px" onclick="hideCases()">关闭</button></div>'+
+  '<div id="case-list"></div></div>';
 }
 
 function agentOptions(){
@@ -246,7 +251,7 @@ async function loadTasks(page){
          '<td>'+esc(t.finished_at||'-')+'</td><td>'+esc(t.vuln_total)+'</td>'+
          '<td>'+esc(t.confirmed_vulnerable)+'</td><td>'+esc(t.confirmed_fp)+'</td>'+
          '<td>'+pct(t.confirm_rate)+'</td>'+
-         '<td><button class="btn" onclick="showCases(\''+esc(t.task_id)+'\',\''+esc(t.name)+'\')">漏洞</button></td></tr>';
+         '<td><button class="btn" onclick="showCases(\''+esc(t.task_id)+'\',\''+esc(t.name)+'\')">查看漏洞</button></td></tr>';
     });
     h+='</tbody></table></div>';
     h+='<div class="his-pager">'+
@@ -261,14 +266,19 @@ async function loadTasks(page){
   }catch(e){el.innerHTML='<span class="his-err">加载失败：'+esc(e.message)+'</span>';}
 }
 
+function hideCases(){
+  var card=$('case-card'); if(card)card.style.display='none';
+}
 async function showCases(taskId,name){
   var card=$('case-card');card.style.display='';
   $('case-title').textContent='漏洞列表 · '+(name||taskId);
   $('case-list').innerHTML='加载中…';
+  card.scrollIntoView({behavior:'smooth',block:'start'});
   try{
     var d=await jget('/api/v2/his/cases?task_id='+encodeURIComponent(taskId));
     var rows=d.cases||[];
-    if(!rows.length){$('case-list').innerHTML='<div class="his-note">无 case</div>';return;}
+    $('case-title').textContent='漏洞列表 · '+(name||taskId)+'（'+rows.length+' 条）';
+    if(!rows.length){$('case-list').innerHTML='<div class="his-note">该任务暂无 case</div>';return;}
     var h='<div style="overflow:auto"><table class="his-table"><thead><tr><th>标题</th><th>引擎结果</th><th>等级</th><th>人工确认</th><th>误报组</th><th>更新时间</th></tr></thead><tbody>';
     rows.forEach(function(c){
       var hc=c.human_confirmation||{};
