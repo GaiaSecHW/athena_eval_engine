@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import ssl
 import threading
 import time
 import urllib.error
@@ -26,7 +27,68 @@ from .log_util import log
 
 _TAG = "HIS"
 
+# 连接策略：优先 HTTP（容器信任库常缺企业 CA）；HTTP 不可达时回退 HTTPS 且
+# 关闭证书校验。选择结果缓存在进程内，网络异常时重新探测。
+_HIS_URL = urllib.parse.urlsplit(HIS_API_URL)
+_HIS_NETLOC = _HIS_URL.netloc
+_HIS_PATH = (_HIS_URL.path or "").rstrip("/")
+_HTTP_BASE = f"http://{_HIS_NETLOC}{_HIS_PATH}"
+_HTTPS_BASE = f"https://{_HIS_NETLOC}{_HIS_PATH}"
+
+_endpoint_lock = threading.Lock()
+_endpoint: dict | None = None  # {"base": str, "verify": bool}
+
 _AUTH_HTML_MARKERS = ("没有权限", "no login", "login", "DOCTYPE html")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """探测 HTTP 时禁止自动跟随，便于识别 301→HTTPS。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _probe_http() -> bool:
+    """HTTP 是否可用：能拿到任意 HTTP 响应即视为可用；重定向到 HTTPS 视为不可用。"""
+    url = f"{_HTTP_BASE}/project?page=1&pageSize=1&enablePage=false"
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/json, text/plain, */*",
+        "User-Agent": "Athena-Eval-HIS-Probe",
+    }, method="GET")
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=8) as resp:
+            loc = resp.headers.get("Location", "")
+            if resp.status in (301, 302, 303, 307, 308) \
+                    and loc.lower().startswith("https://"):
+                return False
+            return True
+    except urllib.error.HTTPError as e:
+        # 任何 3xx（含重定向到登录页/HTTPS）都视为 HTTP 不可用；
+        # 401/403 说明 API 可达（只是没登录）；其余 4xx/5xx 不作为可用依据。
+        return e.code in (200, 204, 400, 401, 403, 405, 415)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+def _resolve_endpoint() -> dict:
+    global _endpoint
+    with _endpoint_lock:
+        if _endpoint is not None:
+            return _endpoint
+        if _probe_http():
+            _endpoint = {"base": _HTTP_BASE, "verify": True}
+            log(_TAG, "连接方式：HTTP（Cookie 明文，仅内网）")
+        else:
+            _endpoint = {"base": _HTTPS_BASE, "verify": False}
+            log(_TAG, "⚠ HTTP 不可用，回退 HTTPS 且关闭证书校验")
+        return _endpoint
+
+
+def _reset_endpoint() -> None:
+    global _endpoint
+    with _endpoint_lock:
+        _endpoint = None
 _SECRET_HEADER_RE = re.compile(
     r"(?i)(cookie|x-csrf-token|x-auth-token|iam-csrf-token)\s*[:=]\s*\S+")
 
@@ -140,19 +202,22 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
              params: dict | None = None, retries: int = 3,
              retry_delay: float = 2.0, timeout: float = 60) -> dict:
     """带 Cookie/CSRF 的请求。401/403/HTML 权限页 → HisAuthExpired（不重试）。"""
-    url = HIS_API_URL + path
-    if params:
-        url = f"{url}?{urllib.parse.urlencode(params, doseq=True)}"
+    query = f"?{urllib.parse.urlencode(params, doseq=True)}" if params else ""
     data = json.dumps(json_body).encode("utf-8") if json_body is not None else None
     last_err: Exception | None = None
 
     for attempt in range(retries):
         cred = _snapshot_cred()
+        ep = _resolve_endpoint()
+        base = ep["base"]
+        url = base + path + query
+        _sp = urllib.parse.urlsplit(base)
+        origin = f"{_sp.scheme}://{_sp.netloc}"
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Content-Type": "application/json",
-            "Referer": "https://icsl.huawei.com/chimera/",
-            "Origin": "https://icsl.huawei.com",
+            "Referer": f"{origin}/chimera/",
+            "Origin": origin,
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                           "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
             "X-CSRF-Token": cred.csrf,
@@ -160,7 +225,10 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
         }
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            kwargs = {}
+            if not ep["verify"]:
+                kwargs["context"] = ssl._create_unverified_context()
+            with urllib.request.urlopen(req, timeout=timeout, **kwargs) as resp:
                 raw = resp.read().decode("utf-8", "replace")
                 status = getattr(resp, "status", 200)
                 ctype = resp.headers.get("Content-Type", "")
@@ -184,18 +252,30 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
             _mark_ok()
             return payload
         except urllib.error.HTTPError as e:
-            body = ""
-            try:
-                body = e.read().decode("utf-8", "replace")
-            except Exception:
-                pass
-            if _is_auth_failure(e.code, e.headers.get("Content-Type", ""), body):
-                clear_credential(f"HIS HTTP {e.code}")
-                raise HisAuthExpired("HIS Cookie 已失效，请到 System 页面更新后重试") from e
-            last_err = e
-            log(_TAG, f"HTTP {e.code} 重试 {attempt+1}/{retries}: {method} {path}")
+            loc = (e.headers.get("Location", "") if e.headers else "") or ""
+            if e.code in (301, 302, 303, 307, 308) \
+                    and loc.lower().startswith("https://") \
+                    and base.startswith("http://"):
+                # HTTP 被重定向到 HTTPS：重新探测，下一轮走 HTTPS（不校验）
+                _reset_endpoint()
+                last_err = e
+                log(_TAG, f"HTTP 重定向到 HTTPS，切换连接方式: {method} {path}")
+            else:
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+                if _is_auth_failure(e.code, e.headers.get("Content-Type", ""), body):
+                    clear_credential(f"HIS HTTP {e.code}")
+                    raise HisAuthExpired(
+                        "HIS Cookie 已失效，请到 System 页面更新后重试") from e
+                last_err = e
+                log(_TAG, f"HTTP {e.code} 重试 {attempt+1}/{retries}: {method} {path}")
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             last_err = e
+            if base.startswith("http://"):
+                _reset_endpoint()
             log(_TAG, f"网络错误重试 {attempt+1}/{retries}: {method} {path} → "
                       f"{redact_secrets(str(e))}")
         if attempt + 1 < retries:
