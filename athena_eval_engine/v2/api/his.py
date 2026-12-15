@@ -30,6 +30,35 @@ def _auto_eval_status() -> dict:
     return {**cfg, "last_run": his_auto_eval.get_last_run()}
 
 
+def _summary() -> dict:
+    region = resolve_his_region()
+
+    def _do(cur):
+        cur.execute(
+            "SELECT COUNT(DISTINCT project_id), COUNT(*), "
+            "COALESCE(SUM(vuln_total),0), COALESCE(SUM(confirmed_vulnerable),0), "
+            "COALESCE(SUM(confirmed_not_vulnerable),0), "
+            "COALESCE(SUM(confirmed_fp),0) "
+            "FROM his_task_summary WHERE region=%s", (region,))
+        return cur.fetchone()
+
+    try:
+        projects, tasks, total, vuln, nonfp, fp = _db_query(_do)
+    except Exception as e:
+        log(_TAG, f"读取 HIS 汇总失败: {e}")
+        return {}
+    denom = int(vuln or 0) + int(fp or 0)
+    return {
+        "projects": int(projects or 0),
+        "tasks": int(tasks or 0),
+        "vuln_total": int(total or 0),
+        "confirmed_vulnerable": int(vuln or 0),
+        "confirmed_not_vulnerable": int(nonfp or 0),
+        "confirmed_fp": int(fp or 0),
+        "fpr": (int(fp or 0) / denom) if denom else None,
+    }
+
+
 @router.get("/status")
 def get_status():
     return {
@@ -39,7 +68,13 @@ def get_status():
         "pull": his_sync.get_pull_status(),
         "latest": his_sync.latest_pull_info(),
         "auto_eval": _auto_eval_status(),
+        "summary": _summary(),
     }
+
+
+@router.get("/summary")
+def get_summary():
+    return {"region": resolve_his_region(), **_summary()}
 
 
 @router.post("/credential")
@@ -109,35 +144,99 @@ def auto_eval_status():
 # 快照查询（页面展示）
 # ---------------------------------------------------------------------------
 
-@router.get("/tasks")
-def list_tasks(project_id: str = "", limit: int = 1000):
+@router.get("/filters")
+def get_filters():
+    """筛选项：HIS 任务类型（Agent）；HIS 无部门字段。"""
     region = resolve_his_region()
-    sql = ("SELECT project_id, project_name, task_id, name, region, task_type, "
-           "display_status, finished_at, vuln_total, unconfirmed_count, "
-           "confirmed_vulnerable, confirmed_not_vulnerable, confirmed_fp, "
-           "confirm_rate, pulled_at FROM his_task_summary WHERE region=%s ")
-    params: list = [region]
-    if project_id:
-        sql += "AND project_id=%s "
-        params.append(project_id)
-    sql += "ORDER BY finished_at DESC LIMIT %s"
-    params.append(max(1, min(int(limit), 5000)))
 
     def _do(cur):
-        cur.execute(sql, params)
-        cols = ["project_id", "project_name", "task_id", "name", "region",
-                "task_type", "display_status", "finished_at", "vuln_total",
-                "unconfirmed_count", "confirmed_vulnerable",
-                "confirmed_not_vulnerable", "confirmed_fp", "confirm_rate",
-                "pulled_at"]
+        cur.execute(
+            "SELECT DISTINCT task_type FROM his_task_summary "
+            "WHERE region=%s AND task_type<>'' ORDER BY task_type", (region,))
+        return [r[0] for r in cur.fetchall()]
+
+    try:
+        agents = _db_query(_do)
+    except Exception as e:
+        log(_TAG, f"读取 HIS 筛选项失败: {e}")
+        agents = []
+    return {"region": region, "agents": agents, "departments": []}
+
+
+@router.get("/tasks")
+def list_tasks(project_id: str = "", project_name: str = "",
+               task_name: str = "", owner: str = "", agent: str = "",
+               department: str = "", vuln_nonzero: bool = False,
+               finished_from: str = "", finished_to: str = "",
+               sort_by: str = "started_at", sort_dir: str = "desc",
+               page: int = 1, page_size: int = 20):
+    region = resolve_his_region()
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 20), 200))
+
+    where = "WHERE region=%s "
+    params: list = [region]
+    if project_id:
+        where += "AND project_id=%s "
+        params.append(project_id)
+    if project_name.strip():
+        where += "AND project_name LIKE %s "
+        params.append(f"%{project_name.strip()}%")
+    if task_name.strip():
+        where += "AND name LIKE %s "
+        params.append(f"%{task_name.strip()}%")
+    if owner.strip():
+        where += "AND created_by LIKE %s "
+        params.append(f"%{owner.strip()}%")
+    if agent.strip():
+        where += "AND task_type=%s "
+        params.append(agent.strip())
+    if vuln_nonzero:
+        where += "AND vuln_total>0 "
+    if finished_from.strip():
+        ff = finished_from.strip()
+        where += "AND finished_at >= %s "
+        params.append(ff if len(ff) > 10 else ff + " 00:00:00")
+    if finished_to.strip():
+        ft = finished_to.strip()
+        where += "AND finished_at <= %s "
+        params.append(ft if len(ft) > 10 else ft + " 23:59:59")
+
+    sort_map = {
+        "started_at": "started_at",
+        "finished_at": "finished_at",
+        "confirm_rate": "confirm_rate",
+        "vuln_total": "vuln_total",
+        "fpr": "(confirmed_fp/NULLIF(confirmed_vulnerable+confirmed_fp,0))",
+    }
+    col = sort_map.get(str(sort_by or "started_at"), "started_at")
+    direction = "ASC" if str(sort_dir or "desc").lower() == "asc" else "DESC"
+
+    cols = ["project_id", "project_name", "task_id", "name", "region",
+            "task_type", "display_status", "started_at", "finished_at",
+            "created_by", "vuln_total", "unconfirmed_count",
+            "confirmed_vulnerable", "confirmed_not_vulnerable", "confirmed_fp",
+            "confirm_rate", "pulled_at"]
+
+    def _do(cur):
+        cur.execute("SELECT COUNT(*) FROM his_task_summary " + where, params)
+        total = int(cur.fetchone()[0] or 0)
+        cur.execute(
+            "SELECT " + ", ".join(cols) + " FROM his_task_summary " + where +
+            f"ORDER BY {col} {direction}, task_id DESC LIMIT %s OFFSET %s",
+            params + [page_size, (page - 1) * page_size])
         rows = []
         for r in cur.fetchall():
             d = dict(zip(cols, r))
             d["confirm_rate"] = float(d["confirm_rate"] or 0)
             d["pulled_at"] = str(d["pulled_at"] or "")
             rows.append(d)
-        return rows
-    return {"region": region, "tasks": _db_query(_do)}
+        return total, rows
+
+    total, tasks = _db_query(_do)
+    pages = max(1, (total + page_size - 1) // page_size)
+    return {"region": region, "tasks": tasks, "total": total,
+            "page": page, "page_size": page_size, "pages": pages}
 
 
 @router.get("/projects")

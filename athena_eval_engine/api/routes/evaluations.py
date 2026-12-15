@@ -981,7 +981,24 @@ def retry_evaluation(evaluation_id: str, force: bool = False,
             manifest = (snap_cfg or {}).get("manifest", {}) or {}
             _pid = manifest.get("kg_project_id") or ""
             _tid = manifest.get("kg_task_id") or ""
-            if _pid and _tid:
+            if manifest.get("source") == "his":
+                # HIS 任务不在平台侧，不能用 is_task_alive 校验；
+                # 以本地快照是否仍有该任务为准（全量拉取成功后写入）。
+                _exists = False
+                _conn_h = connect(autocommit=True)
+                try:
+                    _cur_h = _conn_h.cursor()
+                    _cur_h.execute(
+                        "SELECT 1 FROM his_task_summary WHERE task_id=%s LIMIT 1",
+                        (_tid,))
+                    _exists = _cur_h.fetchone() is not None
+                finally:
+                    _conn_h.close()
+                if not _exists:
+                    raise ValueError(
+                        f"HIS 快照中没有任务 {_tid}（project={_pid}）。"
+                        f"请先在 HIS 源页面全量拉取，再重试本次评测。")
+            elif _pid and _tid:
                 from ...application.platform_service import is_task_alive
                 try:
                     task_alive = is_task_alive(_pid, _tid)

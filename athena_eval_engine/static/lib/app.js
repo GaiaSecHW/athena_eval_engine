@@ -150,6 +150,7 @@ function renderNav(currentPath){
     else if(r==='dts'&&(path==='/dts'||path.indexOf('/dts/')===0))b.classList.add('nav-active');
     else if(r==='report'&&path==='/report')b.classList.add('nav-active');
     else if(r==='reports'&&path==='/reports')b.classList.add('nav-active');
+    else if(r==='his'&&path==='/his')b.classList.add('nav-active');
   });
   // 系统按钮 debug 显示
   const sb=$("sys-btn");if(sb)sb.style.display=DEBUG?"":"none";

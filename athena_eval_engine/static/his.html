@@ -19,6 +19,11 @@
 .his-title{font-size:20px;font-weight:700}
 .his-sub{font-size:12px;color:var(--sub);margin-top:3px}
 .his-badge{padding:2px 9px;border-radius:8px;font-size:12px;font-weight:600;background:#eef2ff;color:#4f46e5}
+.his-kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.his-kpi{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:12px 8px;text-align:center}
+.his-kpi .v{font-size:20px;font-weight:700;line-height:1.2}
+.his-kpi .l{font-size:12px;color:var(--sub);margin-top:3px}
+@media(max-width:1100px){.his-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .his-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px}
 @media(max-width:900px){.his-grid{grid-template-columns:1fr}}
 .his-kv{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:4px 0;border-bottom:1px dashed var(--bd)}
@@ -34,6 +39,17 @@
 .his-err{color:var(--red)}
 .his-ok{color:var(--green)}
 .his-warn{color:var(--amber)}
+/* #view 的基础样式是 overflow:hidden，这里恢复页面级纵向滚动 */
+#view.page-body{overflow-y:auto;display:block}
+.his-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:10px;font-size:12px;color:var(--sub);flex-wrap:wrap}
+.his-pager button{padding:5px 12px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px;cursor:pointer}
+.his-pager button:disabled{opacity:.4;cursor:default}
+.his-pager select{padding:5px 8px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12px}
+.his-filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.his-filters input[type=text],.his-filters select,.his-filters input[type=date]{padding:6px 9px;border:1px solid var(--bd);border-radius:7px;background:var(--panel);color:var(--txt);font-size:12.5px}
+.his-filters input[type=text]{width:165px}
+.his-filters input[type=date]{width:130px}
+.his-filters label{display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--sub);white-space:nowrap}
 </style>
 </head>
 <body>
@@ -59,9 +75,14 @@ renderNav('/his');
 
 var _status=null;
 var _pollTimer=null;
+var _taskPage=1, _taskPageSize=20, _taskPages=1, _taskTotal=0;
+var _agents=[];
+var _taskFilters={project_name:'',task_name:'',owner:'',agent:'',
+  vuln_nonzero:false,finished_from:'',finished_to:'',sort:'started_at_desc'};
 
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function pct(v){return (v==null||isNaN(v))?'-':(Number(v)*100).toFixed(1)+'%';}
+function kpi(v,l,c){return '<div class="his-kpi"><div class="v" style="color:'+(c||'var(--txt)')+'">'+(v==null?'-':v)+'</div><div class="l">'+l+'</div></div>';}
 
 async function loadStatus(){
   try{_status=await jget('/api/v2/his/status');}catch(e){$('view').innerHTML='<div class="card">加载失败：'+esc(e.message)+'</div>';return;}
@@ -71,7 +92,7 @@ async function loadStatus(){
 }
 
 function render(){
-  var s=_status||{}, c=s.credential||{}, p=s.pull||{}, l=s.latest||{}, a=s.auto_eval||{};
+  var s=_status||{}, c=s.credential||{}, p=s.pull||{}, l=s.latest||{}, a=s.auto_eval||{}, sm=s.summary||{};
   var credText = c.configured
     ? '<span class="his-ok">已配置</span>（更新于 '+esc(c.updated_at||'-')+'，最近成功 '+esc(c.last_ok_at||'-')+'）'
     : '<span class="his-err">未配置</span>';
@@ -85,6 +106,16 @@ function render(){
   '<div class="his-top"><div><div class="his-title">HIS 源</div>'+
   '<div class="his-sub">当前环境：<b>'+esc(s.env_name||'-')+'</b>'+(s.region?('（HIS 区域 '+esc(s.region)+'）'):'（区域未识别）')+'。上游四类数据（项目 / 任务 / 漏洞列表 / 漏洞明细）来自 HIS；下游测评流程与平台源一致。</div></div>'+
   '<div class="his-badge">'+(s.region?('区域：'+esc(s.region)):'区域未配置')+'</div></div>'+
+
+  '<div class="his-kpis">'+
+    kpi(sm.projects,'项目数','var(--acc)')+
+    kpi(sm.tasks,'任务数')+
+    kpi(sm.vuln_total,'漏洞总数')+
+    kpi(sm.confirmed_vulnerable,'确认漏洞','var(--green)')+
+    kpi(sm.confirmed_not_vulnerable,'确认非误报')+
+    kpi(sm.confirmed_fp,'确认误报','var(--red)')+
+    kpi(sm.fpr==null?'-':(Number(sm.fpr)*100).toFixed(1)+'%','误报率 FP/(TP+FP)','var(--acc)')+
+  '</div>'+
 
   '<div class="his-grid">'+
   '<div class="card"><h3>Cookie 凭证</h3>'+
@@ -114,29 +145,115 @@ function render(){
   '<div class="his-kv"><span>数据时间</span><span>pulled_at '+esc(l.finished_at||'-')+'</span></div></div>'+
   '</div>'+
 
-  '<div class="card"><h3>本区任务</h3><div id="task-list" class="his-note">加载中…</div></div>'+
+  '<div class="card"><h3>本区任务</h3>'+
+  '<div class="his-filters">'+
+    '<input id="hf-proj" type="text" placeholder="按项目名过滤…" value="'+esc(_taskFilters.project_name)+'" onkeydown="if(event.key===\'Enter\')applyTaskFilters()">'+
+    '<input id="hf-task" type="text" placeholder="按任务名过滤…" value="'+esc(_taskFilters.task_name)+'" onkeydown="if(event.key===\'Enter\')applyTaskFilters()">'+
+    '<input id="hf-owner" type="text" placeholder="按负责人/创建人过滤…" value="'+esc(_taskFilters.owner)+'" onkeydown="if(event.key===\'Enter\')applyTaskFilters()">'+
+    '<select id="hf-agent">'+agentOptions()+'</select>'+
+    '<select id="hf-dept" disabled title="HIS 无部门字段"><option value="">全部部门</option></select>'+
+    '<label><input type="checkbox" id="hf-vuln"'+(_taskFilters.vuln_nonzero?' checked':'')+'>漏洞总数&gt;0</label>'+
+    '<span class="his-note" style="display:flex;align-items:center;gap:4px">结束时间 '+
+      '<input type="date" id="hf-fin-from" value="'+esc(_taskFilters.finished_from)+'"> ~ '+
+      '<input type="date" id="hf-fin-to" value="'+esc(_taskFilters.finished_to)+'"></span>'+
+    '<select id="hf-sort">'+
+      [['started_at_desc','开始时间 ↓'],['started_at_asc','开始时间 ↑'],
+       ['finished_at_desc','任务结束时间 ↓'],['finished_at_asc','任务结束时间 ↑'],
+       ['fpr_desc','误报率 ↓'],['fpr_asc','误报率 ↑'],
+       ['confirm_rate_desc','人工确认率 ↓'],['confirm_rate_asc','人工确认率 ↑']]
+       .map(function(o){return '<option value="'+o[0]+'"'+(_taskFilters.sort===o[0]?' selected':'')+'>'+o[1]+'</option>';}).join('')+
+    '</select>'+
+    '<button class="btn g" onclick="applyTaskFilters()">查询</button>'+
+    '<button class="btn" onclick="resetTaskFilters()">重置</button>'+
+  '</div>'+
+  '<div id="task-list" class="his-note">加载中…</div></div>'+
   '<div class="card" id="case-card" style="display:none"><h3 id="case-title">漏洞列表</h3><div id="case-list"></div></div>';
 }
 
-async function loadTasks(){
-  var el=$('task-list'); if(!el)return;
+function agentOptions(){
+  return '<option value="">全部 Agent</option>'+_agents.map(function(a){
+    return '<option value="'+esc(a)+'"'+(_taskFilters.agent===a?' selected':'')+'>'+esc(a)+'</option>';
+  }).join('');
+}
+async function loadFilters(){
   try{
-    var d=await jget('/api/v2/his/tasks?limit=1000');
+    var d=await jget('/api/v2/his/filters');
+    _agents=d.agents||[];
+    var el=$('hf-agent'); if(el)el.innerHTML=agentOptions();
+  }catch(e){}
+}
+function applyTaskFilters(){
+  var v=function(id){return ($(id)||{}).value||'';};
+  _taskFilters={
+    project_name:v('hf-proj'), task_name:v('hf-task'), owner:v('hf-owner'),
+    agent:v('hf-agent'),
+    vuln_nonzero:!!($('hf-vuln')&&$('hf-vuln').checked),
+    finished_from:v('hf-fin-from'), finished_to:v('hf-fin-to'),
+    sort:v('hf-sort')||'started_at_desc'
+  };
+  _taskPage=1; loadTasks(1);
+}
+function resetTaskFilters(){
+  _taskFilters={project_name:'',task_name:'',owner:'',agent:'',
+    vuln_nonzero:false,finished_from:'',finished_to:'',sort:'started_at_desc'};
+  _taskPage=1; render(); loadTasks(1);
+}
+function taskQuery(){
+  var p=new URLSearchParams();
+  p.set('page',_taskPage); p.set('page_size',_taskPageSize);
+  var f=_taskFilters||{};
+  if(f.project_name)p.set('project_name',f.project_name);
+  if(f.task_name)p.set('task_name',f.task_name);
+  if(f.owner)p.set('owner',f.owner);
+  if(f.agent)p.set('agent',f.agent);
+  if(f.vuln_nonzero)p.set('vuln_nonzero','1');
+  if(f.finished_from)p.set('finished_from',f.finished_from);
+  if(f.finished_to)p.set('finished_to',f.finished_to);
+  var sort=f.sort||'started_at_desc';
+  var i=sort.lastIndexOf('_');
+  p.set('sort_by',sort.slice(0,i));
+  p.set('sort_dir',sort.slice(i+1));
+  return p.toString();
+}
+function gotoTaskPage(p){
+  if(p<1||p>_taskPages||p===_taskPage)return;
+  loadTasks(p);
+}
+function setTaskPageSize(v){
+  _taskPageSize=parseInt(v,10)||20; _taskPage=1; loadTasks(1);
+}
+async function loadTasks(page){
+  var el=$('task-list'); if(!el)return;
+  if(page)_taskPage=page;
+  if(_taskPage<1)_taskPage=1;
+  try{
+    var d=await jget('/api/v2/his/tasks?'+taskQuery());
     var rows=d.tasks||[];
+    _taskPages=d.pages||1; _taskTotal=d.total||0;
+    if(_taskPage>_taskPages && _taskPages>0){ _taskPage=_taskPages; return loadTasks(_taskPage); }
     if(!rows.length){el.innerHTML='<div class="his-note">快照中暂无本区任务，请先全量拉取。</div>';return;}
     var h='<div style="overflow:auto"><table class="his-table"><thead><tr>'+
-      '<th>项目</th><th>任务</th><th>类型</th><th>状态</th><th>结束时间</th><th>漏洞</th><th>确认漏洞</th><th>误报</th><th>确认率</th><th></th>'+
+      '<th>项目</th><th>任务</th><th>类型</th><th>状态</th><th>负责人/创建人</th><th>结束时间</th><th>漏洞</th><th>确认漏洞</th><th>误报</th><th>确认率</th><th></th>'+
       '</tr></thead><tbody>';
     rows.forEach(function(t){
       h+='<tr><td>'+esc(t.project_name||t.project_id)+'</td>'+
          '<td class="his-task" title="'+esc(t.name)+'">'+esc(t.name)+'</td>'+
          '<td>'+esc(t.task_type)+'</td><td>'+esc(t.display_status)+'</td>'+
+         '<td class="his-task" title="'+esc(t.created_by)+'">'+esc(t.created_by||'-')+'</td>'+
          '<td>'+esc(t.finished_at||'-')+'</td><td>'+esc(t.vuln_total)+'</td>'+
          '<td>'+esc(t.confirmed_vulnerable)+'</td><td>'+esc(t.confirmed_fp)+'</td>'+
          '<td>'+pct(t.confirm_rate)+'</td>'+
          '<td><button class="btn" onclick="showCases(\''+esc(t.task_id)+'\',\''+esc(t.name)+'\')">漏洞</button></td></tr>';
     });
     h+='</tbody></table></div>';
+    h+='<div class="his-pager">'+
+       '<span>共 '+_taskTotal+' 条 · 第 '+_taskPage+'/'+_taskPages+' 页</span>'+
+       '<span>每页 <select onchange="setTaskPageSize(this.value)">'+
+       [20,50,100,200].map(function(n){return '<option value="'+n+'"'+(n===_taskPageSize?' selected':'')+'>'+n+'</option>';}).join('')+
+       '</select> 条</span>'+
+       '<button onclick="gotoTaskPage('+(_taskPage-1)+')"'+(_taskPage<=1?' disabled':'')+'>上一页</button>'+
+       '<button onclick="gotoTaskPage('+(_taskPage+1)+')"'+(_taskPage>=_taskPages?' disabled':'')+'>下一页</button>'+
+       '</div>';
     el.innerHTML=h;
   }catch(e){el.innerHTML='<span class="his-err">加载失败：'+esc(e.message)+'</span>';}
 }
@@ -179,11 +296,12 @@ function schedulePoll(){
   _pollTimer=setTimeout(async function(){
     try{_status=await jget('/api/v2/his/status');render();}catch(e){}
     if(_status&&_status.pull&&_status.pull.running){schedulePoll();}
-    else{loadTasks();}
+    else{_taskPage=1;loadTasks(1);}
   },3000);
 }
 
 loadStatus();
+loadFilters();
 </script>
 </body>
 </html>
