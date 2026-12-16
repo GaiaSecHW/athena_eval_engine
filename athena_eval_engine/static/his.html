@@ -98,6 +98,10 @@ async function loadStatus(){
 
 function render(){
   var s=_status||{}, c=s.credential||{}, p=s.pull||{}, l=s.latest||{}, a=s.auto_eval||{}, sm=s.summary||{};
+  var noCred=!c.configured;
+  var credHint=noCred
+    ? '<div class="his-note his-err" style="margin-top:8px">HIS Cookie 未配置或已失效。请先到 <b>系统设置 → HIS 源</b> 填写 Cookie 与 CSRF Token，再回来拉取；进程重启/发布后凭证会丢失，需要重新填写。</div>'
+    : '';
   var credText = c.configured
     ? '<span class="his-ok">已配置</span>（更新于 '+esc(c.updated_at||'-')+'，最近成功 '+esc(c.last_ok_at||'-')+'）'
     : '<span class="his-err">未配置</span>';
@@ -133,9 +137,11 @@ function render(){
 
   '<div class="card"><h3>全量拉取</h3>'+
   '<div class="his-note">一次拉回全部项目与本区任务，再拉取各项目漏洞列表；按项目整体替换，失败项目保留上一代数据。成功后自动跑一轮测评。</div>'+
+  credHint+
   '<div class="his-kv" style="margin-top:10px"><span>进度</span><span>'+pullText+'</span></div>'+
+  (l.message?('<div class="his-note his-err" style="margin-top:8px">'+esc(l.message)+'</div>'):'')+
   (failed?('<div class="his-note his-err" style="margin-top:8px">失败项目：<br>'+failed+'</div>'):'')+
-  '<div style="margin-top:10px;display:flex;gap:8px"><button class="btn g" onclick="startPull()" '+(p.running?'disabled':'')+'>全量拉取</button></div>'+
+  '<div style="margin-top:10px;display:flex;gap:8px"><button class="btn g" onclick="startPull()" '+((p.running||noCred)?'disabled':'')+'>全量拉取</button></div>'+
   '<div id="pull-msg" class="his-msg"></div></div>'+
 
   '<div class="card"><h3>自动测评</h3>'+
@@ -305,6 +311,10 @@ async function showCases(taskId,name){
 
 async function startPull(){
   var msg=$('pull-msg');
+  if(!_status||!_status.credential||!_status.credential.configured){
+    msg.innerHTML='<span class="his-err">请先到系统设置 → HIS 源 填写 Cookie 与 CSRF Token</span>';
+    return;
+  }
   try{await jpost('/api/v2/his/pull',{});msg.innerHTML='<span class="his-note">已启动，拉取中…</span>';schedulePoll();}
   catch(e){msg.innerHTML='<span class="his-err">启动失败：'+esc(e.message)+'</span>';}
 }
