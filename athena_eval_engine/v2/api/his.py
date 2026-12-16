@@ -266,6 +266,9 @@ def list_tasks(project_id: str = "", project_name: str = "",
             d = dict(zip(cols, r))
             d["confirm_rate"] = float(d["confirm_rate"] or 0)
             d["pulled_at"] = str(d["pulled_at"] or "")
+            denom = int(d.get("confirmed_vulnerable") or 0) + \
+                int(d.get("confirmed_fp") or 0)
+            d["fpr"] = (int(d.get("confirmed_fp") or 0) / denom) if denom else None
             rows.append(d)
         return total, rows
 
