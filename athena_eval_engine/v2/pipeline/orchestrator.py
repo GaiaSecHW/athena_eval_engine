@@ -640,16 +640,29 @@ class Orchestrator:
                     fc.get("false_positive_reason")):
                 analyzed_fp_cases.append(fc)
             else:
+                cid = fc.get("case_id", "")
+                cd = case_details.get(cid) or {}
                 label = (str(fc.get("false_positive_reason") or "").strip()
                          or "未填写")
+                if not cd:
+                    reason_code = "CASE_DETAIL_MISSING"
+                    reason = "基线 case 详情缺失，无法获取人工标注，未启动根因分析"
+                    detail = (f"case_details 中没有 case_id={cid}；"
+                              "无法读取人工确认原因，未启动根因分析。"
+                              "请检查基线数据拉取/映射，而不是等待标注方补填。")
+                else:
+                    reason_code = "ANNOTATION_INSUFFICIENT"
+                    reason = f"人工标注不足（仅下拉：{label}），未启动根因分析"
+                    detail = ("人工确认只选择了误报下拉原因，未填写具体原因"
+                              "（扩展信息）；缺少「错在哪一步」的事实锚点，"
+                              "不启动根因分析，待标注方补充后重跑。")
                 annotation_skipped_cases.append({
-                    "case_id": fc.get("case_id", ""),
+                    "case_id": cid,
                     "vuln_title": fc.get("vuln_title", ""),
                     "outcome": fc.get("outcome", "FP"),
-                    "reason": f"人工标注不足（仅下拉：{label}），未启动根因分析",
-                    "detail": "人工确认只选择了误报下拉原因，未填写具体原因"
-                              "（扩展信息）；缺少「错在哪一步」的事实锚点，"
-                              "不启动根因分析，待标注方补充后重跑。",
+                    "reason": reason,
+                    "reason_code": reason_code,
+                    "detail": detail,
                 })
         fp_cases = analyzed_fp_cases
         # FN 漏报原因分析结果按 case_id 附加

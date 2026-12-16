@@ -96,7 +96,8 @@ class ReportAssembler:
             "recall_precision": recall_precision,
             "skipped_cases": self._build_skipped_cases(
                 root_cause_results, causal_chain_result, case_session_matches,
-                eval_mode) + list(annotation_skipped_cases or []),
+                eval_mode,
+                annotation_skipped_cases=annotation_skipped_cases or []),
             # 证据不足、未生成问题单的 case，报告里必须说明原因
             "insufficient_cases": causal_chain_result.get(
                 "insufficient_cases", []),
@@ -128,6 +129,7 @@ class ReportAssembler:
         causal_chain_result: dict,
         case_session_matches: list[dict] | None = None,
         eval_mode: str = "dev",
+        annotation_skipped_cases: list[dict] | None = None,
     ) -> list[dict]:
         """列出「没有生成问题单」的 case 及原因。
 
@@ -138,6 +140,7 @@ class ReportAssembler:
         要求：每个误报/漏报要么生成问题单，要么在这里给出未生成的原因。
         TP/TN 不是问题单对象，不列出。
         「是否已生成」以 DTS 实际产出的 case_id 为准，不做推断。
+        每个 case 只输出一条记录；人工标注不足等显式原因优先于通用原因。
 
         Returns:
             [{"case_id", "vuln_title", "outcome", "reason", "detail"}, ...]
@@ -158,6 +161,14 @@ class ReportAssembler:
                     covered.add(cid)
 
         skipped: list[dict] = []
+        # 人工标注不足等显式原因：一个 case 只能有一条 skipped 记录，
+        # 不能再被下面的通用分支覆盖成「未进入根因分析」。
+        ann_by_cid: dict[str, dict] = {
+            str(c.get("case_id")): c
+            for c in (annotation_skipped_cases or [])
+            if c.get("case_id")
+        }
+        emitted: set[str] = set()
         # case_id → 匹配结果，用于把「没生成单」的原因定位到具体环节
         match_by_cid = {
             str(m.get("case_id")): m
@@ -237,6 +248,7 @@ class ReportAssembler:
                 "reason": reason,
                 "detail": detail,
             })
+            emitted.add(cid)
 
         # 只列误报/漏报：每个 FP/FN 要么生成问题单（covered），要么在这里
         # 说明为什么没有单。TP/TN 不是问题单对象，不列。
@@ -253,23 +265,54 @@ class ReportAssembler:
             if cid in analyzed:
                 # 已进入根因分析但没生成单的，上面循环已经给出原因
                 continue
+            # 人工标注不足等显式原因：直接用它，不能再套一层通用原因
+            if cid in ann_by_cid:
+                entry = dict(ann_by_cid[cid])
+                entry.setdefault("reason_code", "ANNOTATION_INSUFFICIENT")
+                skipped.append(entry)
+                emitted.add(cid)
+                continue
             method = str(m.get("match_method") or "")
             detail = str(m.get("match_detail") or "")
             if method == "unmatched":
+                reason_code = "SESSION_UNMATCHED"
                 reason = ("误报，但未匹配到 trace session，无法分析"
                           if outcome == "FP"
                           else "漏报，但未匹配到 trace session，无法分析")
                 detail = detail or "trace 中没有该 case 的 session"
+            elif not root_cause_results:
+                reason_code = "ROOT_CAUSE_EMPTY"
+                reason = "根因分析结果为空（阶段未执行或失败）"
+                detail = ("本次评测没有任何根因分析结果（root_cause_results=0）；"
+                          "请检查 ROOT_CAUSE_ANALYSIS 是否执行/失败，"
+                          "或报告是否为旧版本。")
             else:
-                reason = ("误报但未进入根因分析" if outcome == "FP"
-                          else "漏报但未进入根因分析")
+                reason_code = "ROOT_CAUSE_MISSING_CASE"
+                reason = "根因分析结果缺少该 case（异常/取消/缓存缺失）"
+                detail = (f"根因分析已产出 {len(root_cause_results)} 条结果，"
+                          f"但不含 case_id={cid}；请检查 "
+                          f"_debug_root_cause.json 的 analyzed/total_fp、"
+                          f"异常日志或取消记录，必要时重跑根因分析。")
             skipped.append({
                 "case_id": cid,
                 "vuln_title": m.get("vuln_title", ""),
                 "outcome": outcome,
                 "reason": reason,
+                "reason_code": reason_code,
                 "detail": detail,
             })
+            emitted.add(cid)
+
+        # 人工标注不足等显式原因：未被上面循环覆盖的补进来。
+        # 已有 DTS 单（covered）的 case 不属于「未生成 DTS 单」清单。
+        for cid, entry in ann_by_cid.items():
+            if cid in emitted or cid in covered:
+                continue
+            item = dict(entry)
+            item.setdefault("reason_code", "ANNOTATION_INSUFFICIENT")
+            skipped.append(item)
+            emitted.add(cid)
+
         return skipped
 
     def _build_l0_distribution(

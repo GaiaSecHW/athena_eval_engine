@@ -492,7 +492,10 @@ function renderDtsSection(evalId,issues,stats){
         +'<td style="font-size:12px;font-family:monospace">'+esc(s.case_id||'')+'</td>'
         +'<td style="font-size:13px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+String(s.vuln_title||'').replace(/"/g,'&quot;')+'">'+esc(s.vuln_title||'-')+'</td>'
         +'<td style="font-size:13px">'+esc(DTS_CASE_TYPE_LABELS[s.outcome]||s.outcome||'-')+'</td>'
-        +'<td style="font-size:13px">'+esc(s.reason||'-')+'</td>'
+        +'<td style="font-size:13px">'+esc(s.reason||'-')
+        +(s.reason_code?'<div style="font-size:11px;color:var(--sub);font-family:monospace;margin-top:2px">'+esc(s.reason_code)+'</div>':'')
+        +(s.detail?'<div style="font-size:11px;color:var(--sub);margin-top:2px">'+esc(s.detail)+'</div>':'')
+        +'</td>'
         +'</tr>';
     }).join('');
     skippedHtml='<div class="card" style="margin-bottom:16px"><h3>未生成 DTS 单的 Case（'+skipped.length+' 个）</h3>'
