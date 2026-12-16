@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ...infrastructure.concurrency import get as _conc_get
+from ..infra.db_utils import db_query as _db_query
 from ..infra.log_util import log
 from ..persistence.dts_repo import (
     attach_list_confirmation,
@@ -40,6 +41,30 @@ from ..persistence.dts_repo import (
 )
 
 router = APIRouter(prefix="/api/v2/dts", tags=["dts"])
+
+
+def _attach_sources(issues: list[dict]) -> None:
+    """给问题单补 source（platform/his），供列表页区分来源。"""
+    eids = sorted({str(i.get("evaluation_id") or "") for i in issues
+                   if i.get("evaluation_id")})
+    mapping: dict[str, str] = {}
+    if eids:
+        ph = ",".join(["%s"] * len(eids))
+
+        def _do(cur):
+            cur.execute(
+                "SELECT evaluation_id, "
+                "JSON_UNQUOTE(JSON_EXTRACT(config_json,'$.manifest.source')) "
+                f"FROM evaluation_snapshot WHERE evaluation_id IN ({ph})",
+                tuple(eids))
+            return {str(r[0]): (str(r[1]) if r[1] else "platform")
+                    for r in cur.fetchall()}
+        try:
+            mapping = _db_query(_do) or {}
+        except Exception:
+            mapping = {}
+    for i in issues:
+        i["source"] = mapping.get(str(i.get("evaluation_id") or ""), "platform")
 
 
 # ---------------------------------------------------------------------------
@@ -148,6 +173,7 @@ def list_issues(
         # 人工确认信息（标注理由/终审者）：只读当前页的分析文件补齐，
         # 失败/缺失静默降级（详情页有实时回填与完整展示）
         attach_list_confirmation(issues)
+        _attach_sources(issues)
         stats = get_dts_stats(
             evaluation_id=evaluation_id,
             agent_type=agent_type,
@@ -221,6 +247,7 @@ def list_by_case(case_id: str):
     """按 case 列出问题单。"""
     try:
         issues = list_dts_by_case(case_id)
+        _attach_sources(issues)
     except Exception as e:
 
         log("DTS_API", f"list_by_case 查询失败: {e}")
@@ -245,6 +272,7 @@ def list_by_task(task_id: str):
 
     try:
         issues = list_dts_by_task(task_id)
+        _attach_sources(issues)
     except Exception as e:
         log("DTS_API", f"list_by_task 查询失败: {e}")
         raise HTTPException(status_code=500, detail=f"按任务查询问题单失败: {e}")
@@ -855,6 +883,7 @@ def get_issue(dts_id: str):
     issue = get_dts_issue(dts_id)
     if issue is None:
         raise HTTPException(status_code=404, detail=f"问题单 '{dts_id}' 不存在")
+    _attach_sources([issue])
     return issue
 
 

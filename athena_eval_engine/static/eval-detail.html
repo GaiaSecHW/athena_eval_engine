@@ -324,7 +324,7 @@ function renderV2Report(d){
   </div>`:""}
   <div style="margin-bottom:22px">
     <h2 style="font-size:22px;margin-bottom:6px">${d.evaluation_name||d.evaluation_id}</h2>
-    <div style="color:var(--sub);font-size:16px;margin-bottom:8px"><span class="bdg b-${d.status||""}">${_phaseLabel(d.status||"-")}</span></div>
+    <div style="color:var(--sub);font-size:16px;margin-bottom:8px"><span class="bdg b-${d.status||""}">${_phaseLabel(d.status||"-")}</span> <span class="bdg" style="${d.source==='his'?'background:rgba(139,92,246,.15);color:#7c3aed':'background:rgba(37,99,235,.12);color:var(--acc)'}">${d.source==='his'?'HIS 源':'平台'}</span></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;font-size:14px;color:var(--sub);background:var(--p2);border-radius:10px;padding:12px 16px">
       <div><span style="color:var(--gray)">项目：</span><b>${kgInfo.project_name||"-"}</b> <span style="font-family:monospace;font-size:12px;color:var(--gray)">(${kgInfo.project_id||"-"})</span> · <span style="color:var(--gray)">任务：</span><b>${kgInfo.task_name||"-"}</b> <span style="font-family:monospace;font-size:12px;color:var(--gray)">(${kgInfo.task_id_actual||kgInfo.task_id||"-"})</span></div>
       ${evalMode==='runtime'?'':'<div><span style="color:var(--gray)">基线来源：</span><b>'+(bsrc==='vuln_center'?('漏洞中心 · '+vcProj+' / '+vcTask):'测评数据集')+'</b></div>'}

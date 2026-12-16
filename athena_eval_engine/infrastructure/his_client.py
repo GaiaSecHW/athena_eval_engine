@@ -189,7 +189,8 @@ def _is_auth_failure(status: int, content_type: str, body: str) -> bool:
 
 def _request(method: str, path: str, *, json_body: dict | None = None,
              params: dict | None = None, retries: int = 3,
-             retry_delay: float = 2.0, timeout: float = 60) -> dict:
+             retry_delay: float = 2.0, timeout: float = 60,
+             allow_forbidden: bool = False) -> dict:
     """带 Cookie/CSRF 的请求。401/403/HTML 权限页 → HisAuthExpired（不重试）。"""
     query = f"?{urllib.parse.urlencode(params, doseq=True)}" if params else ""
     data = json.dumps(json_body).encode("utf-8") if json_body is not None else None
@@ -248,9 +249,10 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
             if not isinstance(payload, dict):
                 raise HisError(f"HIS 响应格式异常: {method} {path}")
             if payload.get("status") in (401, 403):
-                kind = _denied_kind(int(payload.get("status") or 0), "",
+                code = int(payload.get("status") or 0)
+                kind = _denied_kind(code, "",
                                     json.dumps(payload, ensure_ascii=False))
-                if kind == "permission":
+                if kind == "permission" or (allow_forbidden and code == 403):
                     raise HisPermissionDenied(
                         f"HIS 无权限访问（{method} {path}）")
                 clear_credential("HIS 返回未登录")
@@ -268,8 +270,8 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
                 pass
             kind = _denied_kind(
                 e.code, e.headers.get("Content-Type", "") if e.headers else "", body)
-            if kind == "permission":
-                # 项目级无权限：不刷新 CSRF、不清凭证、不重试
+            if kind == "permission" or (allow_forbidden and e.code == 403):
+                # 资源级无权限（如单条 case）：不刷新 CSRF、不清凭证、不重试
                 raise HisPermissionDenied(
                     f"HIS 无权限访问（{method} {path} → HTTP {e.code}）") from e
             if new_csrf and new_csrf != cred.csrf and not csrf_retried:
@@ -509,9 +511,12 @@ def list_cases(project_id: str, page_size: int | None = None) -> list[dict]:
 
 
 def get_case_detail(case_id: str) -> dict:
-    """单个漏洞详情（targetMeta/displayMeta/confirmRecords）。"""
+    """单个漏洞详情（targetMeta/displayMeta/confirmRecords）。
+
+    单条 case 的 403 视为资源级无权限，不能因此清空整个会话。
+    """
     d = _request("GET", f"/vuln/cases/{urllib.parse.quote(case_id, safe='')}",
-                 timeout=45)
+                 timeout=45, allow_forbidden=True)
     return d.get("obj") or d
 
 

@@ -284,7 +284,7 @@ function renderDtsTable(){
     $("dts-table").innerHTML='<div style="color:var(--sub);padding:20px;text-align:center">无匹配问题单</div>';
     return;
   }
-  var html='<table><thead><tr><th>问题单 ID</th><th>漏洞名称</th><th>Case ID</th><th>评测名称</th><th>类型</th><th>Agent</th><th>责任方</th><th>人工确认信息</th><th>状态</th><th>标注质量</th><th>创建时间</th><th>操作</th></tr></thead><tbody>';
+  var html='<table><thead><tr><th>问题单 ID</th><th>来源</th><th>漏洞名称</th><th>Case ID</th><th>评测名称</th><th>类型</th><th>Agent</th><th>责任方</th><th>人工确认信息</th><th>状态</th><th>标注质量</th><th>创建时间</th><th>操作</th></tr></thead><tbody>';
   _dtsData.forEach(function(i){
     var lqPrecision='',lqColor='var(--gray)',lqLabel='-';
     try{
@@ -296,8 +296,12 @@ function renderDtsTable(){
         else{lqLabel=lqPrecision;}
       }
     }catch(e){}
+    var srcBadge=(i.source==='his'
+      ?'<span class="bdg" style="background:rgba(139,92,246,.15);color:#7c3aed">HIS 源</span>'
+      :'<span class="bdg" style="background:rgba(37,99,235,.12);color:var(--acc)">平台</span>');
     html+='<tr>'
       +'<td style="font-size:13px;font-family:monospace">'+esc(i.dts_id||'')+'</td>'
+      +'<td>'+srcBadge+'</td>'
       +'<td style="font-size:13px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(i.vuln_title||'')+'">'+esc(i.vuln_title||'-')+'</td>'
       +'<td style="font-size:12px;font-family:monospace;max-width:160px;overflow:hidden;text-overflow:ellipsis" title="'+esc(i.case_id||'')+'">'+esc(i.case_id||'-')+'</td>'
       +'<td style="font-size:13px;cursor:pointer;color:var(--acc)" onclick="go(\'/evals/\'+encodeURIComponent(\''+esc(i.evaluation_id||'')+'\'))">'+esc(i.evaluation_name||i.evaluation_id||'-')+'</td>'
