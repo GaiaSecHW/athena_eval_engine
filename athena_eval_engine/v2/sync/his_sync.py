@@ -598,8 +598,9 @@ def run_full_pull() -> dict:
 
     except his_client.HisAuthExpired as e:
         status = "partial" if ok_projects else "failed"
-        msg = (f"已拉取 {len(ok_projects)}/{len(projects)} 个项目，"
-               f"HIS Cookie 已失效；更新 Cookie 后再次拉取将自动续拉")
+        detail = his_client.redact_secrets(str(e))[:300]
+        msg = (f"已拉取 {len(ok_projects)}/{len(projects)} 个项目；{detail}；"
+               f"更新 Cookie 后再次拉取将自动续拉")
         _finish_batch(batch_id, status, project_total=len(projects),
                       project_ok=len(ok_projects), project_failed=len(failed),
                       task_total=task_total, case_total=case_total,

@@ -25,8 +25,8 @@ vbench:
   api_url: "http://127.0.0.1:18083/api/v1"  # dev: port-forward; k8s: http://vbench-api.secflow-ns.svc.cluster.local/api/v1
 
 # HIS 源（icsl.huawei.com/chimerasite）— 无机机 API，仅 System 页手工填 Cookie。
-# 连接策略：先探测 HTTP；HTTP 不可达（或 301 到 HTTPS）时回退 HTTPS 并关闭证书校验。
-# api_url 只提供 host/path，实际协议由客户端自动选择。
+# 固定走 HTTPS，并关闭证书校验（容器信任库缺企业 CA）。
+# SESSION 是 Secure Cookie，不能走 HTTP，否则门户会清会话。
 his:
   api_url: "https://icsl.huawei.com/chimerasite/api"
   region: ""          # green / yellow；留空则从 System 页「环境标识」推断

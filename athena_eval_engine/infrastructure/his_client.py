@@ -32,7 +32,6 @@ _TAG = "HIS"
 _HIS_URL = urllib.parse.urlsplit(HIS_API_URL)
 _HIS_NETLOC = _HIS_URL.netloc
 _HIS_PATH = (_HIS_URL.path or "").rstrip("/")
-_HTTP_BASE = f"http://{_HIS_NETLOC}{_HIS_PATH}"
 _HTTPS_BASE = f"https://{_HIS_NETLOC}{_HIS_PATH}"
 
 _endpoint_lock = threading.Lock()
@@ -41,54 +40,14 @@ _endpoint: dict | None = None  # {"base": str, "verify": bool}
 _AUTH_HTML_MARKERS = ("没有权限", "no login", "login", "DOCTYPE html")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """探测 HTTP 时禁止自动跟随，便于识别 301→HTTPS。"""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _probe_http() -> bool:
-    """HTTP 是否可用：能拿到任意 HTTP 响应即视为可用；重定向到 HTTPS 视为不可用。"""
-    url = f"{_HTTP_BASE}/project?page=1&pageSize=1&enablePage=false"
-    req = urllib.request.Request(url, headers={
-        "Accept": "application/json, text/plain, */*",
-        "User-Agent": "Athena-Eval-HIS-Probe",
-    }, method="GET")
-    opener = urllib.request.build_opener(_NoRedirect)
-    try:
-        with opener.open(req, timeout=8) as resp:
-            loc = resp.headers.get("Location", "")
-            if resp.status in (301, 302, 303, 307, 308) \
-                    and loc.lower().startswith("https://"):
-                return False
-            return True
-    except urllib.error.HTTPError as e:
-        # 任何 3xx（含重定向到登录页/HTTPS）都视为 HTTP 不可用；
-        # 401/403 说明 API 可达（只是没登录）；其余 4xx/5xx 不作为可用依据。
-        return e.code in (200, 204, 400, 401, 403, 405, 415)
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return False
-
-
 def _resolve_endpoint() -> dict:
+    """固定 HTTPS + 关闭证书校验（容器信任库缺失企业 CA）。"""
     global _endpoint
     with _endpoint_lock:
-        if _endpoint is not None:
-            return _endpoint
-        if _probe_http():
-            _endpoint = {"base": _HTTP_BASE, "verify": True}
-            log(_TAG, "连接方式：HTTP（Cookie 明文，仅内网）")
-        else:
+        if _endpoint is None:
             _endpoint = {"base": _HTTPS_BASE, "verify": False}
-            log(_TAG, "⚠ HTTP 不可用，回退 HTTPS 且关闭证书校验")
+            log(_TAG, "连接方式：HTTPS（不校验证书）")
         return _endpoint
-
-
-def _reset_endpoint() -> None:
-    global _endpoint
-    with _endpoint_lock:
-        _endpoint = None
 _SECRET_HEADER_RE = re.compile(
     r"(?i)(cookie|x-csrf-token|x-auth-token|iam-csrf-token)\s*[:=]\s*\S+")
 
@@ -335,52 +294,48 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
             if not isinstance(payload, dict):
                 raise HisError(f"HIS 响应格式异常: {method} {path}")
             if payload.get("status") in (401, 403):
-                clear_credential("HIS 返回未登录/无权限")
-                raise HisAuthExpired("HIS Cookie 已失效，请到 System 页面更新后重试")
+                kind = _denied_kind(int(payload.get("status") or 0), "",
+                                    json.dumps(payload, ensure_ascii=False))
+                if kind == "permission":
+                    raise HisPermissionDenied(
+                        f"HIS 无权限访问（{method} {path}）")
+                clear_credential("HIS 返回未登录")
+                raise HisAuthExpired(
+                    f"HIS Cookie 已失效（{method} {path}），"
+                    f"请到 System 页面更新后重试")
             _mark_ok()
             return payload
         except urllib.error.HTTPError as e:
-            loc = (e.headers.get("Location", "") if e.headers else "") or ""
-            if e.code in (301, 302, 303, 307, 308) \
-                    and loc.lower().startswith("https://") \
-                    and base.startswith("http://"):
-                # HTTP 被重定向到 HTTPS：重新探测，下一轮走 HTTPS（不校验）
-                _reset_endpoint()
+            new_csrf = (e.headers.get("x-csrf-token", "") if e.headers else "")
+            body = ""
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            if new_csrf and new_csrf != cred.csrf and not csrf_retried:
+                # CSRF 轮换：带上新 token 立即重试，不判定为登录失效
+                csrf_retried = True
+                _set_csrf(new_csrf)
                 last_err = e
-                log(_TAG, f"HTTP 重定向到 HTTPS，切换连接方式: {method} {path}")
+                log(_TAG, f"CSRF 轮换，重试: {method} {path}")
             else:
+                kind = _denied_kind(
+                    e.code, e.headers.get("Content-Type", "") if e.headers else "", body)
+                if kind == "permission":
+                    # 项目级无权限不能顺手清掉整个会话的 Cookie
+                    raise HisPermissionDenied(
+                        f"HIS 无权限访问（{method} {path} → HTTP {e.code}）") from e
                 _apply_set_cookie(e.headers)
-                new_csrf = (e.headers.get("x-csrf-token", "")
-                            if e.headers else "")
-                body = ""
-                try:
-                    body = e.read().decode("utf-8", "replace")
-                except Exception:
-                    pass
-                if new_csrf and new_csrf != cred.csrf and not csrf_retried:
-                    # CSRF 轮换：带上新 token 立即重试，不判定为登录失效
-                    csrf_retried = True
-                    _set_csrf(new_csrf)
-                    last_err = e
-                    log(_TAG, f"CSRF 轮换，重试: {method} {path}")
-                else:
-                    kind = _denied_kind(
-                        e.code, e.headers.get("Content-Type", "") if e.headers else "", body)
-                    if kind == "auth":
-                        clear_credential(f"HIS HTTP {e.code}")
-                        raise HisAuthExpired(
-                            f"HIS Cookie 已失效（{method} {path} → HTTP {e.code}），"
-                            f"请到 System 页面更新后重试") from e
-                    if kind == "permission":
-                        raise HisPermissionDenied(
-                            f"HIS 无权限访问（{method} {path} → HTTP {e.code}）") from e
-                    last_err = e
-                    log(_TAG, f"HTTP {e.code} 重试 {attempt+1}/{retries}: "
-                              f"{method} {path}")
+                if kind == "auth":
+                    clear_credential(f"HIS HTTP {e.code}")
+                    raise HisAuthExpired(
+                        f"HIS Cookie 已失效（{method} {path} → HTTP {e.code}），"
+                        f"请到 System 页面更新后重试") from e
+                last_err = e
+                log(_TAG, f"HTTP {e.code} 重试 {attempt+1}/{retries}: "
+                          f"{method} {path}")
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             last_err = e
-            if base.startswith("http://"):
-                _reset_endpoint()
             log(_TAG, f"网络错误重试 {attempt+1}/{retries}: {method} {path} → "
                       f"{redact_secrets(str(e))}")
         if attempt + 1 < retries:
@@ -424,7 +379,6 @@ def _portal_request(method: str, path: str, *, json_body: dict | None = None,
         _mark_ok()
         return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
-        _apply_set_cookie(e.headers)
         body = ""
         try:
             body = e.read().decode("utf-8", "replace")
@@ -435,11 +389,17 @@ def _portal_request(method: str, path: str, *, json_body: dict | None = None,
             if refresh_csrf():
                 return _portal_request(method, path, json_body=json_body,
                                        timeout=timeout, _skip_refresh=True)
-        if _is_auth_failure(e.code, e.headers.get("Content-Type", "") if e.headers else "",
-                            body):
+        kind = _denied_kind(
+            e.code, e.headers.get("Content-Type", "") if e.headers else "", body)
+        if kind == "permission":
+            raise HisPermissionDenied(
+                f"HIS 门户无权限（{method} {path} → HTTP {e.code}）") from e
+        _apply_set_cookie(e.headers)
+        if kind == "auth":
             clear_credential(f"HIS 门户 HTTP {e.code}")
             raise HisAuthExpired(
-                "HIS Cookie 已失效，请到 System 页面更新后重试") from e
+                f"HIS Cookie 已失效（{method} {path} → HTTP {e.code}），"
+                f"请到 System 页面更新后重试") from e
         raise HisError(f"HIS 门户请求失败: {method} {path} → HTTP {e.code}") from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise HisError(f"HIS 门户请求失败: {method} {path} → "
