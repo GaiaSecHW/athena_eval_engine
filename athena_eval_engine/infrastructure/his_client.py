@@ -226,10 +226,16 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
                 if "没有操作权限" in raw or "无权限" in raw:
                     raise HisPermissionDenied(
                         f"HIS 无权限访问（{method} {path} → HTTP {status}）")
-                clear_credential("HIS 返回未登录")
-                raise HisAuthExpired(
-                    f"HIS Cookie 已失效（{method} {path} → HTTP {status}），"
-                    f"请到 System 页面更新后重试")
+                # HTTP 200 但返回 HTML：不是会话失效（浏览器同一 Cookie 仍可用），
+                # 多为限流/风控/临时错误页。先退避重试，仍失败则按单条失败处理，
+                # 绝不据此清空整个会话。
+                if attempt + 1 < retries:
+                    log(_TAG, f"HTML 响应，退避重试 {attempt+1}/{retries}: "
+                              f"{method} {path}")
+                    time.sleep(retry_delay * (attempt + 1))
+                    continue
+                raise HisError(
+                    f"HIS 返回 HTML 页面（{method} {path} → HTTP {status}）")
             try:
                 payload = json.loads(raw)
             except json.JSONDecodeError as e:

@@ -501,9 +501,11 @@ def run_full_pull() -> dict:
                                     continue
                                 try:
                                     detail = his_client.get_case_detail(cid)
-                                except his_client.HisPermissionDenied as pe:
+                                except his_client.HisAuthExpired:
+                                    raise
+                                except his_client.HisError as pe:
                                     detail_failed += 1
-                                    log(_TAG, f"[{batch_id}] 详情无权限 {cid}: {pe}")
+                                    log(_TAG, f"[{batch_id}] 详情失败 {cid}: {pe}")
                                     continue
                                 pending.append(
                                     _detail_row(c, detail or {}, pid, tid, batch_id))

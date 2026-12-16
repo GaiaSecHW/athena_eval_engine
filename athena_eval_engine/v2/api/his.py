@@ -49,14 +49,18 @@ def _summary() -> dict:
         log(_TAG, f"读取 HIS 汇总失败: {e}")
         return {}
     denom = int(vuln or 0) + int(fp or 0)
+    confirmed_total = int(vuln or 0) + int(nonfp or 0) + int(fp or 0)
+    total_cases = int(total or 0)
     return {
         "tenants": int(tenants or 0),
         "projects": int(projects or 0),
         "tasks": int(tasks or 0),
-        "vuln_total": int(total or 0),
+        "vuln_total": total_cases,
         "confirmed_vulnerable": int(vuln or 0),
         "confirmed_not_vulnerable": int(nonfp or 0),
         "confirmed_fp": int(fp or 0),
+        "confirmed_total": confirmed_total,
+        "confirm_rate": (confirmed_total / total_cases) if total_cases else None,
         "fpr": (int(fp or 0) / denom) if denom else None,
     }
 

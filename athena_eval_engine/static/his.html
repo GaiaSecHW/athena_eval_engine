@@ -124,6 +124,7 @@ function render(){
     kpi(sm.confirmed_vulnerable,'确认漏洞','var(--green)')+
     kpi(sm.confirmed_not_vulnerable,'确认非误报')+
     kpi(sm.confirmed_fp,'确认误报','var(--red)')+
+    kpi(sm.confirm_rate==null?'-':(Number(sm.confirm_rate)*100).toFixed(1)+'%','人工确认率')+
     kpi(sm.fpr==null?'-':(Number(sm.fpr)*100).toFixed(1)+'%','误报率 FP/(TP+FP)','var(--acc)')+
   '</div>'+
 
