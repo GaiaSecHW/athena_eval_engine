@@ -106,8 +106,8 @@ function render(){
     ? '<span class="his-ok">已配置</span>（更新于 '+esc(c.updated_at||'-')+'，最近成功 '+esc(c.last_ok_at||'-')+'）'
     : '<span class="his-err">未配置</span>';
   var pullText = p.running
-    ? '拉取中：'+esc(p.phase||'')+' · 租户 '+esc(p.tenant_index||0)+'/'+esc(p.tenant_total||0)+' '+(p.current_tenant?('['+esc(p.current_tenant)+']'):'')+' · 项目 '+esc(p.project_index||0)+'/'+esc(p.project_total||0)+' · 任务 '+esc(p.task_total||0)+' · case '+esc(p.case_total||0)
-    : (l.batch_id ? ('最近批次 '+esc(l.batch_id)+' · '+esc(l.status||'')+' · 租户 '+esc(l.tenant_ok||0)+'/'+esc(l.tenant_total||0)+' · 项目 '+esc(l.project_ok||0)+'/'+esc(l.project_total||0)+' · 任务 '+esc(l.task_total||0)+' · case '+esc(l.case_total||0)+' · '+esc(l.finished_at||'-')) : '尚无拉取记录');
+    ? '拉取中：'+esc(p.phase||'')+' · 租户 '+esc(p.tenant_index||0)+'/'+esc(p.tenant_total||0)+' '+(p.current_tenant?('['+esc(p.current_tenant)+']'):'')+' · 项目 '+esc(p.project_index||0)+'/'+esc(p.project_total||0)+' · 任务 '+esc(p.task_total||0)+' · case '+esc(p.case_total||0)+' · 详情 '+esc(p.detail_ok||0)+'/'+esc(p.detail_total||0)+'（跳过 '+esc(p.detail_skipped||0)+'）'
+    : (l.batch_id ? ('最近批次 '+esc(l.batch_id)+' · '+esc(l.status||'')+' · 租户 '+esc(l.tenant_ok||0)+'/'+esc(l.tenant_total||0)+' · 项目 '+esc(l.project_ok||0)+'/'+esc(l.project_total||0)+' · 任务 '+esc(l.task_total||0)+' · case '+esc(l.case_total||0)+' · 详情 '+esc(l.detail_ok||0)+'/'+esc(l.detail_total||0)+'（跳过 '+esc(l.detail_skipped||0)+'）'+' · '+esc(l.finished_at||'-')) : '尚无拉取记录');
   var failed=(l.failed_projects||[]).map(function(f){return esc(f.project_name||f.project_id)+'：'+esc(f.error||'');}).join('<br>');
   var ar=a.last_run||{};
 

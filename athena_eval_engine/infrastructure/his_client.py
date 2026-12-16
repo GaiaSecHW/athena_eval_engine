@@ -101,6 +101,10 @@ class HisAuthExpired(HisError):
     """Cookie/CSRF 失效，需要用户在 System 页重新填写。"""
 
 
+class HisPermissionDenied(HisError):
+    """已登录，但当前账号对该项目/租户没有权限（不应清空凭证）。"""
+
+
 class HisNotConfigured(HisAuthExpired):
     """尚未配置凭证。"""
 
@@ -197,6 +201,76 @@ def _set_csrf(token: str) -> None:
             _cred.csrf = token
 
 
+def _cookie_dict(raw: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in str(raw or "").split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            k = k.strip()
+            if k:
+                out[k] = v.strip()
+    return out
+
+
+def _cookie_str(d: dict[str, str]) -> str:
+    return "; ".join(f"{k}={v}" for k, v in d.items() if v != "")
+
+
+def _apply_set_cookie(headers) -> None:
+    """跟随服务端 Set-Cookie（租户切换/会话轮换会更新 SESSION）。"""
+    if headers is None:
+        return
+    try:
+        values = headers.get_all("Set-Cookie") or []
+    except Exception:
+        values = []
+    if not values:
+        return
+    global _cred
+    with _cred_lock:
+        if _cred is None:
+            return
+        d = _cookie_dict(_cred.cookie)
+        old_session = d.get("SESSION", "")
+        changed = False
+        for sc in values:
+            first = sc.split(";", 1)[0]
+            if "=" not in first:
+                continue
+            k, v = first.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if not k:
+                continue
+            expired = (v == "" or "max-age=0" in sc.lower()
+                       or "expires=thu, 01 jan 1970" in sc.lower())
+            if expired:
+                if k in d:
+                    d.pop(k, None)
+                    changed = True
+            elif d.get(k) != v:
+                d[k] = v
+                changed = True
+        if changed:
+            _cred.cookie = _cookie_str(d)
+            if d.get("SESSION", "") != old_session:
+                log(_TAG, "HIS 会话 Cookie 已随 Set-Cookie 轮换")
+
+
+def _denied_kind(status: int, content_type: str, body: str) -> str:
+    """返回 auth / permission / ''。"""
+    text = (body or "")[:4000]
+    low = text.lower()
+    if status == 401:
+        return "auth"
+    if "text/html" in (content_type or "").lower():
+        return "auth"
+    if "no login" in low or "没有权限" in text or "未登录" in text:
+        return "auth"
+    if status == 403:
+        return "permission"
+    return ""
+
+
 def _is_auth_failure(status: int, content_type: str, body: str) -> bool:
     if status in (401, 403):
         return True
@@ -216,6 +290,7 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
     query = f"?{urllib.parse.urlencode(params, doseq=True)}" if params else ""
     data = json.dumps(json_body).encode("utf-8") if json_body is not None else None
     last_err: Exception | None = None
+    csrf_retried = False
 
     for attempt in range(retries):
         cred = _snapshot_cred()
@@ -244,6 +319,7 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
                 status = getattr(resp, "status", 200)
                 ctype = resp.headers.get("Content-Type", "")
                 _set_csrf(resp.headers.get("x-csrf-token", ""))
+                _apply_set_cookie(resp.headers)
             if _is_auth_failure(status, ctype, raw):
                 clear_credential("HIS 返回未登录/无权限")
                 raise HisAuthExpired("HIS Cookie 已失效，请到 System 页面更新后重试")
@@ -273,17 +349,34 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
                 last_err = e
                 log(_TAG, f"HTTP 重定向到 HTTPS，切换连接方式: {method} {path}")
             else:
+                _apply_set_cookie(e.headers)
+                new_csrf = (e.headers.get("x-csrf-token", "")
+                            if e.headers else "")
                 body = ""
                 try:
                     body = e.read().decode("utf-8", "replace")
                 except Exception:
                     pass
-                if _is_auth_failure(e.code, e.headers.get("Content-Type", ""), body):
-                    clear_credential(f"HIS HTTP {e.code}")
-                    raise HisAuthExpired(
-                        "HIS Cookie 已失效，请到 System 页面更新后重试") from e
-                last_err = e
-                log(_TAG, f"HTTP {e.code} 重试 {attempt+1}/{retries}: {method} {path}")
+                if new_csrf and new_csrf != cred.csrf and not csrf_retried:
+                    # CSRF 轮换：带上新 token 立即重试，不判定为登录失效
+                    csrf_retried = True
+                    _set_csrf(new_csrf)
+                    last_err = e
+                    log(_TAG, f"CSRF 轮换，重试: {method} {path}")
+                else:
+                    kind = _denied_kind(
+                        e.code, e.headers.get("Content-Type", "") if e.headers else "", body)
+                    if kind == "auth":
+                        clear_credential(f"HIS HTTP {e.code}")
+                        raise HisAuthExpired(
+                            f"HIS Cookie 已失效（{method} {path} → HTTP {e.code}），"
+                            f"请到 System 页面更新后重试") from e
+                    if kind == "permission":
+                        raise HisPermissionDenied(
+                            f"HIS 无权限访问（{method} {path} → HTTP {e.code}）") from e
+                    last_err = e
+                    log(_TAG, f"HTTP {e.code} 重试 {attempt+1}/{retries}: "
+                              f"{method} {path}")
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             last_err = e
             if base.startswith("http://"):
@@ -325,11 +418,13 @@ def _portal_request(method: str, path: str, *, json_body: dict | None = None,
             raw = resp.read().decode("utf-8", "replace")
             ctype = resp.headers.get("Content-Type", "")
             _set_csrf(resp.headers.get("x-csrf-token", ""))
+            _apply_set_cookie(resp.headers)
         if _is_auth_failure(getattr(resp, "status", 200), ctype, raw):
             raise HisAuthExpired("HIS 门户会话已失效")
         _mark_ok()
         return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
+        _apply_set_cookie(e.headers)
         body = ""
         try:
             body = e.read().decode("utf-8", "replace")

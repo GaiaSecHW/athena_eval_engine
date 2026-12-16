@@ -1046,6 +1046,48 @@ MIGRATIONS = [
             "  ADD COLUMN tenant_failed INT NOT NULL DEFAULT 0 AFTER tenant_ok",
         ],
     },
+    {
+        "id": "065_his_case_detail",
+        "desc": "新增 his_case_detail：全量拉取时保存人工确认基线 case 的详情，"
+                "测评阶段离线读取，不再依赖 Cookie/租户切换；批次增加详情统计",
+        "sql": [
+            "CREATE TABLE IF NOT EXISTS his_case_detail ("
+            "  case_id VARCHAR(128) PRIMARY KEY,"
+            "  project_id VARCHAR(64) NOT NULL DEFAULT '',"
+            "  tenant_id VARCHAR(32) NOT NULL DEFAULT '',"
+            "  source_task_id VARCHAR(128) NOT NULL DEFAULT '',"
+            "  description LONGTEXT NULL,"
+            "  locator VARCHAR(2048) NOT NULL DEFAULT '',"
+            "  source_file VARCHAR(1024) NOT NULL DEFAULT '',"
+            "  source_function VARCHAR(255) NOT NULL DEFAULT '',"
+            "  source_line VARCHAR(32) NOT NULL DEFAULT '',"
+            "  human_confirmation JSON NULL,"
+            "  detail_json LONGTEXT NULL,"
+            "  updated_at VARCHAR(32) NOT NULL DEFAULT '',"
+            "  batch_id VARCHAR(64) NOT NULL DEFAULT '',"
+            "  pulled_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "  KEY idx_his_detail_task (source_task_id),"
+            "  KEY idx_his_detail_project (project_id)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "ALTER TABLE his_pull_batch "
+            "  ADD COLUMN detail_total INT NOT NULL DEFAULT 0 AFTER case_total,"
+            "  ADD COLUMN detail_ok INT NOT NULL DEFAULT 0 AFTER detail_total,"
+            "  ADD COLUMN detail_failed INT NOT NULL DEFAULT 0 AFTER detail_ok",
+        ],
+    },
+    {
+        "id": "066_his_incremental",
+        "desc": "HIS 增量：记录项目/任务 updatedTime，批次增加详情跳过数；"
+                "详情按 case.updatedTime 判断是否重新拉取",
+        "sql": [
+            "ALTER TABLE his_project "
+            "  ADD COLUMN updated_at VARCHAR(32) NOT NULL DEFAULT '' AFTER tenant_name",
+            "ALTER TABLE his_task_summary "
+            "  ADD COLUMN updated_at VARCHAR(32) NOT NULL DEFAULT '' AFTER finished_at",
+            "ALTER TABLE his_pull_batch "
+            "  ADD COLUMN detail_skipped INT NOT NULL DEFAULT 0 AFTER detail_ok",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过
