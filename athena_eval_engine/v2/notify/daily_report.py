@@ -24,6 +24,7 @@ Owner 两类：
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import os
@@ -188,7 +189,9 @@ _TASK_FINISHED_WINDOW_DAYS = 30
 
 def _task_confirmation_stats(
         days: int = _TASK_FINISHED_WINDOW_DAYS,
-        as_of: datetime | None = None) -> list[dict]:
+        as_of: datetime | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None) -> list[dict]:
     """近 N 天结束的平台任务：确认率/误报率统计，按确认率从低到高排序。
 
     确认率 = 人工已确认（确认漏洞 + 确认非漏洞 + 确认误报）/ 漏洞总数；
@@ -197,8 +200,12 @@ def _task_confirmation_stats(
     as_of=None 锚定当前时刻；趋势对比传上期边界（滚动窗口锚点，
     任务须 fin <= as_of，不能用"未来"任务虚增对比基数）。
     """
-    anchor = as_of or _now_utc()
-    cutoff = anchor - timedelta(days=days)
+    if since is not None and until is not None:
+        window_start, window_end = since, until
+    else:
+        anchor = as_of or _now_utc()
+        window_start = anchor - timedelta(days=days)
+        window_end = anchor
 
     def _do(cur):
         cur.execute(
@@ -224,7 +231,7 @@ def _task_confirmation_stats(
             fin = _parse_dt(finished)
         except (TypeError, ValueError):
             fin = None
-        if fin is None or fin < cutoff or fin > anchor:
+        if fin is None or fin < window_start or fin > window_end:
             continue
         vuln = int(vuln or 0)
         fp = int(fp or 0)
@@ -243,9 +250,14 @@ def _task_confirmation_stats(
     return tasks
 
 
-def _confirmation_snapshot(as_of: datetime | None = None) -> dict:
-    """近30天（锚点 as_of）结束任务的确认率/误报率聚合，供趋势对比。"""
-    tasks = _task_confirmation_stats(as_of=as_of)
+def _confirmation_snapshot(as_of: datetime | None = None,
+                           since: datetime | None = None,
+                           until: datetime | None = None) -> dict:
+    """确认率/误报率聚合。
+
+    默认近 30 天（锚点 as_of）；传入 since/until 时按该周期窗口统计。
+    """
+    tasks = _task_confirmation_stats(as_of=as_of, since=since, until=until)
     total = sum(t["total"] for t in tasks)
     confirmed = sum(t["confirmed"] for t in tasks)
     tp = sum(t["tp"] for t in tasks)
@@ -315,29 +327,49 @@ def _fix_rate_snapshot(as_of: datetime | None = None) -> dict:
     return _db_query(_do)
 
 
-def _render_confirmation_section(as_of: datetime | None = None,
-                                 current_as_of: datetime | None = None
-                                 ) -> list[str]:
-    """近30天结束任务的人工确认率区块（x 报必含内容）。
+def _prev_period_window(since: datetime, until: datetime,
+                        period_label: str = "") -> tuple[datetime, datetime]:
+    """上一周期窗口（日报=前一天，周报=前一周，月报=上一自然月）。"""
+    label = str(period_label or "").lower()
+    if "日" in label or "daily" in label or "day" in label:
+        return since - timedelta(days=1), since - timedelta(microseconds=1)
+    if "周" in label or "weekly" in label or "week" in label:
+        return since - timedelta(days=7), since - timedelta(microseconds=1)
+    if "月" in label or "monthly" in label or "month" in label:
+        local = since + timedelta(hours=8)
+        y = local.year - (1 if local.month == 1 else 0)
+        m = 12 if local.month == 1 else local.month - 1
+        start_local = datetime(y, m, 1)
+        _, days = calendar.monthrange(y, m)
+        end_local = start_local + timedelta(days=days)
+        return (start_local - timedelta(hours=8),
+                end_local - timedelta(hours=8) - timedelta(microseconds=1))
+    span = until - since
+    return since - span, since - timedelta(microseconds=1)
 
-    确认率带与上期的对比（与误报率同一锚点口径，`_task_confirmation_stats`
-    滚动窗口）：当前锚定 `current_as_of`（周期报告=窗口终点，日报=None→现在），
-    上期锚定 `as_of`（周期报告=窗口起点）；任务须 fin <= 各自锚点，
-    不能用"未来"任务虚增基数。
+
+def _render_confirmation_section(since: datetime, until: datetime,
+                                 prev_since: datetime | None = None,
+                                 prev_until: datetime | None = None
+                                 ) -> list[str]:
+    """本期结束任务的人工确认率区块（x 报必含内容）。
+
+    当前按本期窗口 [since, until]，上期按上一期窗口对比。
     """
-    tasks = _task_confirmation_stats(as_of=current_as_of)
+    tasks = _task_confirmation_stats(since=since, until=until)
     total = sum(t["total"] for t in tasks)
     confirmed = sum(t["confirmed"] for t in tasks)
     if total <= 0:
-        return ["📊 近30天无已结束任务（人工确认率暂无数据）"]
-    # 上期确认率：同一滚动窗口锚定周期起点
-    prev_tasks = _task_confirmation_stats(as_of=as_of) if as_of else []
+        return ["📊 本期无已结束任务（人工确认率暂无数据）"]
+    # 上期确认率：上一周期窗口
+    prev_tasks = (_task_confirmation_stats(since=prev_since, until=prev_until)
+                  if prev_since and prev_until else [])
     prev_total = sum(t["total"] for t in prev_tasks)
     prev_confirmed = sum(t["confirmed"] for t in prev_tasks)
     prev_rate = (prev_confirmed / prev_total) if prev_total > 0 else None
     rate = confirmed / total
     lines = [
-        f"📊 一个月内结束任务 {len(tasks)} 个，人工确认率："
+        f"📊 本期结束任务 {len(tasks)} 个，人工确认率："
         f"{_span(_pct(rate), color='#16a34a', bold=True)}"
         f"{_pct_diff(rate, prev_rate)}"
         f"（已确认 {confirmed} / 漏洞总数 {total}）",
@@ -520,20 +552,21 @@ def render_leader_text(period_label: str, since: datetime, until: datetime,
         f"🕒 统计窗口：{_fmt_local(since)} ~ {_fmt_local(until)}",
     ]
 
-    # ① 误报率 + 趋势（近30天滚动；本期锚定 until，上期锚定 prev_as_of）
-    cur_snap = _confirmation_snapshot(as_of=until)
-    prev_snap = _confirmation_snapshot(as_of=prev_as_of) if prev_as_of else {}
+    # ① 误报率 + 趋势（按本期窗口；上期用上一周期窗口）
+    cur_snap = _confirmation_snapshot(since=since, until=until)
+    prev_since, prev_until = _prev_period_window(since, until, period_label)
+    prev_snap = _confirmation_snapshot(since=prev_since, until=prev_until)
     if cur_snap.get("fpr") is not None:
         lines.append(
-            f"📉 奇美拉平台误报率（近30天）："
+            f"📉 奇美拉平台误报率（本期）："
             f"{_span(_pct(cur_snap['fpr']), color='#16a34a', bold=True)}"
             f"{_pct_diff(cur_snap['fpr'], prev_snap.get('fpr'))}")
     else:
-        lines.append("📉 奇美拉平台误报率（近30天）：暂无数据")
+        lines.append("📉 奇美拉平台误报率（本期）：暂无数据")
 
     # ② 人工确认率区块（必含：确认率+上期对比 / 低确认率计数 / 高误报率清单）
-    #    上期锚点 = 上次发送时间（同上，真·上期报告口径）
-    lines += _render_confirmation_section(prev_as_of, current_as_of=until)
+    lines += _render_confirmation_section(
+        since, until, prev_since=prev_since, prev_until=prev_until)
 
     # ③ 总览：修复验证 + 完成评测
     st = _leader_window_stats(since, until)

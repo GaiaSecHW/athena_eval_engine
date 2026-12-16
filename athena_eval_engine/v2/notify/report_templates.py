@@ -205,7 +205,8 @@ def _monthly_trend(until: datetime, months: int = 6) -> list[dict]:
     for _ in range(months):
         ws, we = _month_window(year, month)
         st = _leader_window_stats(ws, we)
-        conf = _confirmation_snapshot(as_of=we)
+        # 误报率/确认率按自然月统计（与报表看板 KPI 同口径）
+        conf = _confirmation_snapshot(since=ws, until=we)
         fix = _fix_rate_snapshot(as_of=we)
         rows.append({
             "label": f"{year}-{month:02d}",
@@ -262,16 +263,18 @@ def render_daily_text(since: datetime, until: datetime, public_url: str,
             f"不通过 {int(st.get('reg_failed') or 0)}"
             f"（通过率 {_pct(int(st.get('reg_passed') or 0) / verified)}）")
 
-    # 今日重点：只保留最需要马上看的三个指标
-    cur = _confirmation_snapshot(as_of=until)
-    prev = _confirmation_snapshot(as_of=prev_as_of) if prev_as_of else {}
+    # 今日重点：按今日窗口统计
+    cur = _confirmation_snapshot(since=since, until=until)
+    prev = (_confirmation_snapshot(since=prev_as_of,
+                                   until=since - timedelta(microseconds=1))
+            if prev_as_of else {})
     fix = _fix_rate_snapshot(as_of=until)
     prev_fix = _fix_rate_snapshot(as_of=prev_as_of) if prev_as_of else {}
     lines.append(
-        f"📉 奇美拉平台误报率（近30天）：{_pct(cur.get('fpr'))}"
+        f"📉 奇美拉平台误报率（今日）：{_pct(cur.get('fpr'))}"
         f"{_pct_diff(cur.get('fpr'), prev.get('fpr'))}")
     lines.append(
-        f"📊 人工确认率（近30天）：{_pct(cur.get('rate'))}"
+        f"📊 人工确认率（今日）：{_pct(cur.get('rate'))}"
         f"{_pct_diff(cur.get('rate'), prev.get('rate'))}")
     lines.append(
         f"📈 问题修复率：{_pct(fix.get('rate'))}"
@@ -322,15 +325,17 @@ def render_weekly_text(since: datetime, until: datetime, public_url: str,
             f"不通过 {int(st.get('reg_failed') or 0)}"
             f"（通过率 {_pct(int(st.get('reg_passed') or 0) / verified)}）")
 
-    cur = _confirmation_snapshot(as_of=until)
-    prev = _confirmation_snapshot(as_of=since)
+    cur = _confirmation_snapshot(since=since, until=until)
+    prev = _confirmation_snapshot(
+        since=since - timedelta(days=7),
+        until=since - timedelta(microseconds=1))
     fix = _fix_rate_snapshot(as_of=until)
     prev_fix = _fix_rate_snapshot(as_of=since)
     lines.append(
-        f"📉 奇美拉平台误报率（近30天）：{_pct(cur.get('fpr'))}"
+        f"📉 奇美拉平台误报率（本周）：{_pct(cur.get('fpr'))}"
         f"{_pct_diff(cur.get('fpr'), prev.get('fpr'))}")
     lines.append(
-        f"📊 人工确认率（近30天）：{_pct(cur.get('rate'))}"
+        f"📊 人工确认率（本周）：{_pct(cur.get('rate'))}"
         f"{_pct_diff(cur.get('rate'), prev.get('rate'))}")
     lines.append(
         f"📈 问题修复率：{_pct(fix.get('rate'))}"
@@ -391,15 +396,20 @@ def render_monthly_text(since: datetime, until: datetime, public_url: str,
                 f"   {row['label']}：{_pct(row['fpr'])} / {_pct(row['confirm'])} / "
                 f"{_pct(row['fix'])} / {row['new']}→{row['closed']}")
 
-    cur = _confirmation_snapshot(as_of=until)
-    prev = _confirmation_snapshot(as_of=prev_as_of) if prev_as_of else {}
+    # 本月误报率/确认率按自然月统计（与报表看板 KPI 同口径）
+    cur = _confirmation_snapshot(since=since, until=until)
+    local = until + timedelta(hours=8)
+    py, pm = (local.year - 1, 12) if local.month == 1 else (local.year,
+                                                           local.month - 1)
+    pws, pwe = _month_window(py, pm)
+    prev = _confirmation_snapshot(since=pws, until=pwe)
     fix = _fix_rate_snapshot(as_of=until)
     prev_fix = _fix_rate_snapshot(as_of=prev_as_of) if prev_as_of else {}
     lines.append(
-        f"📉 本月末误报率（近30天）：{_pct(cur.get('fpr'))}"
+        f"📉 本月误报率：{_pct(cur.get('fpr'))}"
         f"{_pct_diff(cur.get('fpr'), prev.get('fpr'))}")
     lines.append(
-        f"📊 本月末确认率（近30天）：{_pct(cur.get('rate'))}"
+        f"📊 本月确认率：{_pct(cur.get('rate'))}"
         f"{_pct_diff(cur.get('rate'), prev.get('rate'))}")
     lines.append(
         f"📈 问题修复率：{_pct(fix.get('rate'))}"

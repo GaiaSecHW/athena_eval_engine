@@ -115,6 +115,23 @@ def parse_period_key(period_type: str, period_key: str) -> tuple[datetime, datet
     return start_utc, end_utc
 
 
+def _prev_period_window(period_type: str,
+                        start: datetime) -> tuple[datetime, datetime]:
+    """返回上一个完整周期的 [start, end]（end 含，减 1 微秒）。"""
+    if period_type == "daily":
+        prev_start = start - timedelta(days=1)
+    elif period_type == "weekly":
+        prev_start = start - timedelta(days=7)
+    elif period_type == "monthly":
+        if start.month == 1:
+            prev_start = start.replace(year=start.year - 1, month=12)
+        else:
+            prev_start = start.replace(month=start.month - 1)
+    else:
+        prev_start = start - timedelta(days=30)
+    return prev_start, start - timedelta(microseconds=1)
+
+
 def get_since_date() -> date:
     """快照启用日（上线日）。首次调用时写入当天并固定。"""
     def _read(cur):
@@ -326,10 +343,13 @@ def generate_snapshot(period_type: str, period_key: str,
     text = render_period_text(
         period_type, window_start, window_end, get_public_url(),
         prev_as_of=prev_as_of)
+    prev_start, prev_end = _prev_period_window(period_type, window_start)
     payload = {
         "window": {"start": _iso(window_start), "end": _iso(window_end)},
-        "confirmation": _confirmation_snapshot(as_of=window_end),
-        "prev_confirmation": _confirmation_snapshot(as_of=prev_as_of),
+        "confirmation": _confirmation_snapshot(since=window_start,
+                                               until=window_end),
+        "prev_confirmation": _confirmation_snapshot(since=prev_start,
+                                                    until=prev_end),
         "fix_rate": _fix_rate_snapshot(as_of=window_end),
         "prev_fix_rate": _fix_rate_snapshot(as_of=prev_as_of),
         "leader_stats": _leader_window_stats(window_start, window_end),
@@ -368,10 +388,13 @@ def save_from_send(period_type: str, window_start: datetime,
         key_date = _utc_to_local(window_start).date()
         period_key = period_key_for(period_type, key_date)
         prev_as_of = window_start
+        prev_start, prev_end = _prev_period_window(period_type, window_start)
         payload = {
             "window": {"start": _iso(window_start), "end": _iso(window_end)},
-            "confirmation": _confirmation_snapshot(as_of=window_end),
-            "prev_confirmation": _confirmation_snapshot(as_of=prev_as_of),
+            "confirmation": _confirmation_snapshot(since=window_start,
+                                                   until=window_end),
+            "prev_confirmation": _confirmation_snapshot(since=prev_start,
+                                                        until=prev_end),
             "fix_rate": _fix_rate_snapshot(as_of=window_end),
             "prev_fix_rate": _fix_rate_snapshot(as_of=prev_as_of),
             "leader_stats": _leader_window_stats(window_start, window_end),

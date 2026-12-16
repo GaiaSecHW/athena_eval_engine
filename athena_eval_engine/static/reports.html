@@ -135,7 +135,7 @@ function rbRender(snap){
   var netTxt=net>0?('+'+net):String(net);
   var netColor=net>0?'var(--red)':(net<0?'var(--green)':'var(--sub)');
   document.getElementById('rb-kpis').innerHTML =
-      rbKpi(rbPct(c.fpr),'奇美拉平台误报率',rbDiff(c.fpr,pc.fpr,false))
+      rbKpi(rbPct(c.fpr),'奇美拉平台误报率（本期）',rbDiff(c.fpr,pc.fpr,false))
     + rbKpi(rbPct(c.rate),'人工确认率',rbDiff(c.rate,pc.rate,true))
     + rbKpi(rbPct(f.rate),'问题修复率',rbDiff(f.rate,pf.rate,true))
     + rbKpi(closed,'本期修复关闭','')
