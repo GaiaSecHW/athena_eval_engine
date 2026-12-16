@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from ..infra.db_utils import db_query as _db_query
 from ..infra.database import connect
 from ..infra.log_util import log
+from ...config_loader import HIS_USER_ID
 from ..infra.env_region import resolve_his_region
 from ...infrastructure import his_client
 
@@ -72,21 +73,26 @@ def _create_batch(batch_id: str, region: str) -> None:
 
 def _finish_batch(batch_id: str, status: str, *, project_total: int,
                   project_ok: int, project_failed: int, task_total: int,
-                  case_total: int, failed: list[dict], message: str = "") -> None:
+                  case_total: int, failed: list[dict], message: str = "",
+                  tenant_total: int = 0, tenant_ok: int = 0,
+                  tenant_failed: int = 0) -> None:
     def _do(cur):
         cur.execute(
             "UPDATE his_pull_batch SET status=%s, finished_at=NOW(3), "
+            "tenant_total=%s, tenant_ok=%s, tenant_failed=%s, "
             "project_total=%s, project_ok=%s, project_failed=%s, "
             "task_total=%s, case_total=%s, failed_projects=%s, message=%s "
             "WHERE batch_id=%s",
-            (status, project_total, project_ok, project_failed, task_total,
+            (status, tenant_total, tenant_ok, tenant_failed, project_total,
+             project_ok, project_failed, task_total,
              case_total, json.dumps(failed, ensure_ascii=False), message or "",
              batch_id))
     _db_query(_do)
 
 
 def _replace_project(batch_id: str, project: dict, tasks: list[dict],
-                     cases: list[dict]) -> None:
+                     cases: list[dict], tenant_id: str = "",
+                     tenant_name: str = "") -> None:
     """单项目事务内整体替换（旧数据在事务提交前仍可见）。"""
     pid = project["id"]
     pname = str(project.get("name") or "")[:500]
@@ -97,19 +103,22 @@ def _replace_project(batch_id: str, project: dict, tasks: list[dict],
         cur.execute("DELETE FROM his_task_summary WHERE project_id=%s", (pid,))
         cur.execute("DELETE FROM his_project WHERE project_id=%s", (pid,))
         cur.execute(
-            "INSERT INTO his_project (project_id, name, batch_id, pulled_at) "
-            "VALUES (%s, %s, %s, NOW(3))",
-            (pid, pname, batch_id))
+            "INSERT INTO his_project "
+            "(project_id, name, tenant_id, tenant_name, batch_id, pulled_at) "
+            "VALUES (%s, %s, %s, %s, %s, NOW(3))",
+            (pid, pname, tenant_id, tenant_name, batch_id))
         if tasks:
             cur.executemany(
                 "INSERT INTO his_task_summary ("
-                " task_id, project_id, project_name, name, region, task_type, "
+                " task_id, project_id, project_name, tenant_id, tenant_name, "
+                " name, region, task_type, "
                 " display_status, created_at, started_at, finished_at, created_by, "
                 " source_paths, vuln_total, unconfirmed_count, confirmed_vulnerable, "
                 " confirmed_not_vulnerable, confirmed_fp, confirm_rate, "
                 " batch_id, pulled_at) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(3))",
-                [(t["task_id"], pid, pname, t["name"], t["region"], t["task_type"],
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(3))",
+                [(t["task_id"], pid, pname, tenant_id, tenant_name,
+                  t["name"], t["region"], t["task_type"],
                   t["display_status"], t["created_at"], t["started_at"],
                   t["finished_at"], t["created_by"],
                   json.dumps(t["source_paths"], ensure_ascii=False),
@@ -120,13 +129,14 @@ def _replace_project(batch_id: str, project: dict, tasks: list[dict],
         if cases:
             cur.executemany(
                 "INSERT INTO his_case ("
-                " case_id, global_vuln_id, project_id, source_task_id, title, "
-                " summary, engine_result, tool_severity, current_stage, "
+                " case_id, global_vuln_id, project_id, tenant_id, source_task_id, "
+                " title, summary, engine_result, tool_severity, current_stage, "
                 " current_status, validation_result, human_confirmation, "
                 " false_positive_group, false_positive_reason, updated_at, "
                 " batch_id, pulled_at) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(3))",
-                [(c["case_id"], c["global_vuln_id"], pid, c["source_task_id"],
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(3))",
+                [(c["case_id"], c["global_vuln_id"], pid, tenant_id,
+                  c["source_task_id"],
                   c["title"], c["summary"], c["engine_result"], c["tool_severity"],
                   c["current_stage"], c["current_status"], c["validation_result"],
                   json.dumps(c["human_confirmation"], ensure_ascii=False)
@@ -224,6 +234,7 @@ def run_full_pull() -> dict:
             "project_total": 0, "current_project": "", "task_total": 0,
             "case_total": 0, "failed": [], "message": "",
             "started_at": _now(), "region": region,
+            "tenant_index": 0, "tenant_total": 0, "current_tenant": "",
         })
 
     batch_id = _gen_batch_id(region)
@@ -234,56 +245,115 @@ def run_full_pull() -> dict:
     task_total = case_total = 0
 
     try:
-        projects = his_client.list_projects()
-        _set_state(project_total=len(projects),
-                   phase="tasks", message=f"项目 {len(projects)} 个")
-        log(_TAG, f"[{batch_id}] 项目 {len(projects)} 个, region={region}")
-
-        for idx, project in enumerate(projects, 1):
-            pid = project["id"]
-            _set_state(project_index=idx, current_project=project.get("name") or pid,
-                       phase="tasks")
+        # 1) 当前用户 + 租户列表
+        user_id = HIS_USER_ID
+        try:
+            user = his_client.get_current_user()
+            user_id = str(user.get("id") or user_id or "")
+        except Exception as e:
+            log(_TAG, f"[{batch_id}] 读取当前用户失败: {e}")
+        tenant_names: dict[str, str] = {}
+        if user_id:
             try:
-                tasks = his_client.list_tasks(pid)
-                local_tasks = [t for t in tasks
-                               if his_client.task_region(t) == region]
-                task_ids = {t.get("id") for t in local_tasks if t.get("id")}
+                for t in his_client.list_tenants(user_id):
+                    tid = str(t.get("tid") or "")
+                    if tid:
+                        tenant_names[tid] = str(t.get("name") or tid)
+                log(_TAG, f"[{batch_id}] 租户 {len(tenant_names)} 个")
+            except Exception as e:
+                log(_TAG, f"[{batch_id}] 读取租户列表失败: {e}")
 
-                _set_state(phase="cases")
-                all_cases = his_client.list_cases(pid)
-                local_cases = [c for c in all_cases
-                               if (c.get("sourceTaskId")
-                                   or c.get("source_task_id")) in task_ids]
+        # 2) 跨租户全部项目
+        projects = his_client.list_all_projects()
+        by_tenant: dict[str, list[dict]] = {}
+        for p in projects:
+            tid = str(p.get("sepTenantId") or p.get("tenantId") or "")
+            by_tenant.setdefault(tid, []).append(p)
+        _set_state(project_total=len(projects), tenant_total=len(by_tenant),
+                   phase="tasks",
+                   message=f"项目 {len(projects)} 个 / 租户 {len(by_tenant)} 个")
+        log(_TAG, f"[{batch_id}] 项目 {len(projects)} 个, 租户 {len(by_tenant)} 个, "
+                  f"region={region}")
 
-                by_task: dict[str, list[dict]] = {tid: [] for tid in task_ids}
-                for c in local_cases:
-                    by_task.setdefault(
-                        c.get("sourceTaskId") or c.get("source_task_id"), []).append(c)
+        # 3) 逐租户切换并拉取
+        tenant_ok = tenant_failed = 0
+        for ti, (tid, projs) in enumerate(sorted(by_tenant.items()), 1):
+            tname = tenant_names.get(tid, tid or "未知租户")
+            _set_state(tenant_index=ti, current_tenant=tname, phase="switch")
+            try:
+                with his_client.tenant_scope(tid):
+                    for project in projs:
+                        pid = project["id"]
+                        _set_state(current_project=project.get("name") or pid,
+                                   phase="tasks")
+                        try:
+                            tasks = his_client.list_tasks(pid)
+                            local_tasks = [t for t in tasks
+                                           if his_client.task_region(t) == region]
+                            task_ids = {t.get("id") for t in local_tasks
+                                        if t.get("id")}
 
-                task_rows = [
-                    _task_row(t, project.get("name") or "", region,
-                              his_client.summarize_task_cases(
-                                  by_task.get(t.get("id") or "", [])))
-                    for t in local_tasks]
-                case_rows = [_case_row(c) for c in local_cases]
+                            _set_state(phase="cases")
+                            all_cases = his_client.list_cases(pid)
+                            local_cases = [c for c in all_cases
+                                           if (c.get("sourceTaskId")
+                                               or c.get("source_task_id"))
+                                           in task_ids]
 
-                _replace_project(batch_id, project, task_rows, case_rows)
-                ok_projects.append(pid)
-                task_total += len(task_rows)
-                case_total += len(case_rows)
-                _set_state(task_total=task_total, case_total=case_total,
-                           phase="tasks")
-                log(_TAG, f"[{batch_id}] {pid} 完成: tasks={len(task_rows)} "
-                          f"cases={len(case_rows)}")
+                            by_task: dict[str, list[dict]] = {x: [] for x in task_ids}
+                            for c in local_cases:
+                                by_task.setdefault(
+                                    c.get("sourceTaskId")
+                                    or c.get("source_task_id"), []).append(c)
+
+                            task_rows = [
+                                _task_row(t, project.get("name") or "", region,
+                                          his_client.summarize_task_cases(
+                                              by_task.get(t.get("id") or "", [])))
+                                for t in local_tasks]
+                            case_rows = [_case_row(c) for c in local_cases]
+
+                            _replace_project(batch_id, project, task_rows, case_rows,
+                                             tenant_id=tid, tenant_name=tname)
+                            ok_projects.append(pid)
+                            task_total += len(task_rows)
+                            case_total += len(case_rows)
+                            _set_state(task_total=task_total, case_total=case_total,
+                                       project_index=len(ok_projects) + len(failed),
+                                       phase="tasks")
+                            log(_TAG, f"[{batch_id}] [{tname}] {pid} 完成: "
+                                      f"tasks={len(task_rows)} cases={len(case_rows)}")
+                        except his_client.HisAuthExpired:
+                            raise
+                        except Exception as e:
+                            msg = his_client.redact_secrets(str(e))
+                            failed.append({
+                                "project_id": pid,
+                                "project_name": project.get("name") or "",
+                                "tenant_id": tid, "tenant_name": tname,
+                                "error": msg[:300],
+                            })
+                            _set_state(failed=list(failed))
+                            log(_TAG, f"[{batch_id}] {pid} 失败（保留上一代数据）: {msg}")
+                tenant_ok += 1
             except his_client.HisAuthExpired:
                 raise
             except Exception as e:
+                tenant_failed += 1
                 msg = his_client.redact_secrets(str(e))
-                failed.append({"project_id": pid,
-                               "project_name": project.get("name") or "",
-                               "error": msg[:300]})
+                known = set(ok_projects) | {f.get("project_id") for f in failed}
+                for p in projs:
+                    pid = p.get("id") or ""
+                    if pid in known:
+                        continue
+                    failed.append({
+                        "project_id": pid,
+                        "project_name": p.get("name") or "",
+                        "tenant_id": tid, "tenant_name": tname,
+                        "error": f"租户切换/拉取失败: {msg[:250]}",
+                    })
                 _set_state(failed=list(failed))
-                log(_TAG, f"[{batch_id}] {pid} 失败（保留上一代数据）: {msg}")
+                log(_TAG, f"[{batch_id}] 租户 {tid} 异常: {msg}")
 
         status = "success" if ok_projects else "failed"
         msg = ""
@@ -292,7 +362,9 @@ def run_full_pull() -> dict:
         _finish_batch(batch_id, status, project_total=len(projects),
                       project_ok=len(ok_projects), project_failed=len(failed),
                       task_total=task_total, case_total=case_total,
-                      failed=failed, message=msg)
+                      failed=failed, message=msg,
+                      tenant_total=len(by_tenant), tenant_ok=tenant_ok,
+                      tenant_failed=tenant_failed)
         _set_state(phase="done", running=False, message=msg or "完成")
 
         if ok_projects:
@@ -304,6 +376,8 @@ def run_full_pull() -> dict:
 
         return {"status": status, "batch_id": batch_id, "projects": len(projects),
                 "project_ok": len(ok_projects), "project_failed": len(failed),
+                "tenants": len(by_tenant), "tenant_ok": tenant_ok,
+                "tenant_failed": tenant_failed,
                 "tasks": task_total, "cases": case_total, "failed": failed}
 
     except his_client.HisAuthExpired as e:
@@ -331,6 +405,7 @@ def latest_pull_info() -> dict:
     def _do(cur):
         cur.execute(
             "SELECT batch_id, region, status, started_at, finished_at, "
+            "tenant_total, tenant_ok, tenant_failed, "
             "project_total, project_ok, project_failed, task_total, case_total, "
             "failed_projects, message FROM his_pull_batch "
             "ORDER BY started_at DESC LIMIT 1")
@@ -338,6 +413,7 @@ def latest_pull_info() -> dict:
         if not row:
             return {}
         cols = ["batch_id", "region", "status", "started_at", "finished_at",
+                "tenant_total", "tenant_ok", "tenant_failed",
                 "project_total", "project_ok", "project_failed", "task_total",
                 "case_total", "failed_projects", "message"]
         d = dict(zip(cols, row))

@@ -79,45 +79,60 @@ def load_alert_data(project_id: str, task_id: str) -> dict:
     }
 
 
+def _task_tenant(task_id: str) -> str:
+    def _do(cur):
+        cur.execute("SELECT tenant_id FROM his_task_summary WHERE task_id=%s",
+                    (task_id,))
+        row = cur.fetchone()
+        return str(row[0] or "") if row else ""
+    try:
+        return _db_query(_do)
+    except Exception:
+        return ""
+
+
 def build_baseline(project_id: str, task_id: str) -> dict:
     """同任务人工确认 case → case_details（测评启动时补详情）。"""
     rows = _load_rows(task_id)
     case_details: dict[str, dict] = {}
-    for row in rows:
-        hc = _hc(row)
-        label = str(hc.get("result") or "").strip().lower()
-        if label not in ("vulnerable", "not_vulnerable"):
-            continue
-        fpg = row.get("false_positive_group") or ""
-        if fpg == "non_fp":
-            continue
-        expected = "VULNERABLE" if label == "vulnerable" else "NON_VULNERABLE"
-        cid = row.get("case_id") or ""
-        if not cid:
-            continue
-        detail = his_client.get_case_detail(cid)
-        if not detail:
-            detail = {}
-        if not detail.get("humanConfirmation") and hc:
-            detail["humanConfirmation"] = hc
-        detail.setdefault("id", cid)
-        bm = his_client.case_to_benchmark(detail, expected)
-        case_details[cid] = {
-            "description": bm.get("description") or "",
-            "summary": detail.get("summary") or row.get("summary") or "",
-            "vuln_title": bm.get("vuln_title") or "",
-            "vuln_type": bm.get("vuln_type") or "",
-            "expected_label": expected,
-            "source_file": bm.get("source_file") or "",
-            "source_function": bm.get("source_function") or "",
-            "source_line": bm.get("source_line") or "",
-            "locator": bm.get("locator") or "",
-            "false_positive_group": bm.get("false_positive_group") or "",
-            "false_positive_reason": bm.get("false_positive_reason") or "",
-            "human_confirmation_summary": bm.get("human_confirmation_summary") or "",
-            "human_confirmation_operator": bm.get("human_confirmation_operator") or "",
-            "human_confirmation_confirmed_at":
-                bm.get("human_confirmation_confirmed_at") or "",
-            "updated_at": bm.get("updated_at") or "",
-        }
+    tenant_id = _task_tenant(task_id)
+    # 详情接口也按会话租户隔离：切到任务所属租户，拉完自动切回
+    with his_client.tenant_scope(tenant_id):
+        for row in rows:
+            hc = _hc(row)
+            label = str(hc.get("result") or "").strip().lower()
+            if label not in ("vulnerable", "not_vulnerable"):
+                continue
+            fpg = row.get("false_positive_group") or ""
+            if fpg == "non_fp":
+                continue
+            expected = "VULNERABLE" if label == "vulnerable" else "NON_VULNERABLE"
+            cid = row.get("case_id") or ""
+            if not cid:
+                continue
+            detail = his_client.get_case_detail(cid)
+            if not detail:
+                detail = {}
+            if not detail.get("humanConfirmation") and hc:
+                detail["humanConfirmation"] = hc
+            detail.setdefault("id", cid)
+            bm = his_client.case_to_benchmark(detail, expected)
+            case_details[cid] = {
+                "description": bm.get("description") or "",
+                "summary": detail.get("summary") or row.get("summary") or "",
+                "vuln_title": bm.get("vuln_title") or "",
+                "vuln_type": bm.get("vuln_type") or "",
+                "expected_label": expected,
+                "source_file": bm.get("source_file") or "",
+                "source_function": bm.get("source_function") or "",
+                "source_line": bm.get("source_line") or "",
+                "locator": bm.get("locator") or "",
+                "false_positive_group": bm.get("false_positive_group") or "",
+                "false_positive_reason": bm.get("false_positive_reason") or "",
+                "human_confirmation_summary": bm.get("human_confirmation_summary") or "",
+                "human_confirmation_operator": bm.get("human_confirmation_operator") or "",
+                "human_confirmation_confirmed_at":
+                    bm.get("human_confirmation_confirmed_at") or "",
+                "updated_at": bm.get("updated_at") or "",
+            }
     return case_details

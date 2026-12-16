@@ -36,6 +36,7 @@ def _summary() -> dict:
     def _do(cur):
         cur.execute(
             "SELECT COUNT(DISTINCT project_id), COUNT(*), "
+            "COUNT(DISTINCT tenant_id), "
             "COALESCE(SUM(vuln_total),0), COALESCE(SUM(confirmed_vulnerable),0), "
             "COALESCE(SUM(confirmed_not_vulnerable),0), "
             "COALESCE(SUM(confirmed_fp),0) "
@@ -43,12 +44,13 @@ def _summary() -> dict:
         return cur.fetchone()
 
     try:
-        projects, tasks, total, vuln, nonfp, fp = _db_query(_do)
+        projects, tasks, tenants, total, vuln, nonfp, fp = _db_query(_do)
     except Exception as e:
         log(_TAG, f"读取 HIS 汇总失败: {e}")
         return {}
     denom = int(vuln or 0) + int(fp or 0)
     return {
+        "tenants": int(tenants or 0),
         "projects": int(projects or 0),
         "tasks": int(tasks or 0),
         "vuln_total": int(total or 0),
@@ -155,18 +157,44 @@ def get_filters():
             "WHERE region=%s AND task_type<>'' ORDER BY task_type", (region,))
         return [r[0] for r in cur.fetchall()]
 
+    def _tenants(cur):
+        cur.execute(
+            "SELECT DISTINCT tenant_id, tenant_name FROM his_task_summary "
+            "WHERE region=%s AND tenant_id<>'' ORDER BY tenant_name", (region,))
+        return [{"tenant_id": r[0], "tenant_name": r[1]} for r in cur.fetchall()]
+
     try:
         agents = _db_query(_do)
+        tenants = _db_query(_tenants)
     except Exception as e:
         log(_TAG, f"读取 HIS 筛选项失败: {e}")
-        agents = []
-    return {"region": region, "agents": agents, "departments": []}
+        agents, tenants = [], []
+
+    # 快照里还没有租户信息（旧数据/首次拉取前）时，从 HIS 实时补全租户名，
+    # 保证「全部租户」下拉不是空的。
+    try:
+        user = his_client.get_current_user()
+        uid = str(user.get("id") or "")
+        if uid:
+            known = {str(t.get("tenant_id") or "") for t in tenants}
+            for t in his_client.list_tenants(uid):
+                tid = str(t.get("tid") or "")
+                if tid and tid not in known:
+                    tenants.append({"tenant_id": tid,
+                                    "tenant_name": str(t.get("name") or tid)})
+            tenants.sort(key=lambda x: (x.get("tenant_name") or "", x.get("tenant_id") or ""))
+    except Exception as e:
+        log(_TAG, f"补全租户列表失败（使用快照）: {e}")
+
+    return {"region": region, "agents": agents, "tenants": tenants,
+            "departments": []}
 
 
 @router.get("/tasks")
 def list_tasks(project_id: str = "", project_name: str = "",
                task_name: str = "", owner: str = "", agent: str = "",
-               department: str = "", vuln_nonzero: bool = False,
+               tenant_id: str = "", department: str = "",
+               vuln_nonzero: bool = False,
                finished_from: str = "", finished_to: str = "",
                sort_by: str = "started_at", sort_dir: str = "desc",
                page: int = 1, page_size: int = 20):
@@ -191,6 +219,9 @@ def list_tasks(project_id: str = "", project_name: str = "",
     if agent.strip():
         where += "AND task_type=%s "
         params.append(agent.strip())
+    if tenant_id.strip():
+        where += "AND tenant_id=%s "
+        params.append(tenant_id.strip())
     if vuln_nonzero:
         where += "AND vuln_total>0 "
     if finished_from.strip():
@@ -212,7 +243,8 @@ def list_tasks(project_id: str = "", project_name: str = "",
     col = sort_map.get(str(sort_by or "started_at"), "started_at")
     direction = "ASC" if str(sort_dir or "desc").lower() == "asc" else "DESC"
 
-    cols = ["project_id", "project_name", "task_id", "name", "region",
+    cols = ["project_id", "project_name", "tenant_id", "tenant_name",
+            "task_id", "name", "region",
             "task_type", "display_status", "started_at", "finished_at",
             "created_by", "vuln_total", "unconfirmed_count",
             "confirmed_vulnerable", "confirmed_not_vulnerable", "confirmed_fp",
@@ -251,8 +283,9 @@ def list_projects():
 
 @router.get("/cases")
 def list_cases(task_id: str = "", project_id: str = "", limit: int = 500):
-    sql = ("SELECT case_id, project_id, source_task_id, title, engine_result, "
-           "tool_severity, human_confirmation, false_positive_group, updated_at "
+    sql = ("SELECT case_id, project_id, tenant_id, source_task_id, title, "
+           "engine_result, tool_severity, human_confirmation, "
+           "false_positive_group, updated_at "
            "FROM his_case WHERE 1=1 ")
     params: list = []
     if task_id:
@@ -266,7 +299,7 @@ def list_cases(task_id: str = "", project_id: str = "", limit: int = 500):
 
     def _do(cur):
         cur.execute(sql, params)
-        cols = ["case_id", "project_id", "source_task_id", "title",
+        cols = ["case_id", "project_id", "tenant_id", "source_task_id", "title",
                 "engine_result", "tool_severity", "human_confirmation",
                 "false_positive_group", "updated_at"]
         out = []

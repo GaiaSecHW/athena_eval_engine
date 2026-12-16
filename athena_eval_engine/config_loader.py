@@ -85,6 +85,8 @@ HIS_REGION_CONFIG = os.environ.get(
 ).strip().lower()
 HIS_REGION = HIS_REGION_CONFIG
 HIS_PAGE_SIZE = int(os.environ.get("EVAL_HIS_PAGE_SIZE", HIS.get("page_size", 1000)))
+# 租户列表接口需要 userId；留空时从 /portalsite/sys/getCurrentUser 动态获取。
+HIS_USER_ID = os.environ.get("EVAL_HIS_USER_ID", HIS.get("user_id", "")).strip()
 
 # 小鲁班消息发送接口
 XIAOLUBAN_URL = os.environ.get(

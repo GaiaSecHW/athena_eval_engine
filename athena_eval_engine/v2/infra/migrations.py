@@ -1024,6 +1024,28 @@ MIGRATIONS = [
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
         ],
     },
+    {
+        "id": "064_his_multitenant",
+        "desc": "HIS 源支持多租户：his_project/his_task_summary 增加 tenant_id/name，"
+                "his_case 增加 tenant_id，his_pull_batch 增加租户统计",
+        "sql": [
+            "ALTER TABLE his_project "
+            "  ADD COLUMN tenant_id VARCHAR(32) NOT NULL DEFAULT '' AFTER name,"
+            "  ADD COLUMN tenant_name VARCHAR(128) NOT NULL DEFAULT '' AFTER tenant_id,"
+            "  ADD KEY idx_his_project_tenant (tenant_id)",
+            "ALTER TABLE his_task_summary "
+            "  ADD COLUMN tenant_id VARCHAR(32) NOT NULL DEFAULT '' AFTER project_name,"
+            "  ADD COLUMN tenant_name VARCHAR(128) NOT NULL DEFAULT '' AFTER tenant_id,"
+            "  ADD KEY idx_his_task_tenant (tenant_id)",
+            "ALTER TABLE his_case "
+            "  ADD COLUMN tenant_id VARCHAR(32) NOT NULL DEFAULT '' AFTER project_id,"
+            "  ADD KEY idx_his_case_tenant (tenant_id)",
+            "ALTER TABLE his_pull_batch "
+            "  ADD COLUMN tenant_total INT NOT NULL DEFAULT 0 AFTER region,"
+            "  ADD COLUMN tenant_ok INT NOT NULL DEFAULT 0 AFTER tenant_total,"
+            "  ADD COLUMN tenant_failed INT NOT NULL DEFAULT 0 AFTER tenant_ok",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过

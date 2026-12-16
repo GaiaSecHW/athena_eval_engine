@@ -186,6 +186,17 @@ def _mark_ok() -> None:
             _cred.last_ok_at = time.time()
 
 
+def _set_csrf(token: str) -> None:
+    """服务端可能在响应头轮换 x-csrf-token，必须跟随。"""
+    token = (token or "").strip()
+    if not token:
+        return
+    global _cred
+    with _cred_lock:
+        if _cred is not None and _cred.csrf != token:
+            _cred.csrf = token
+
+
 def _is_auth_failure(status: int, content_type: str, body: str) -> bool:
     if status in (401, 403):
         return True
@@ -232,6 +243,7 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
                 raw = resp.read().decode("utf-8", "replace")
                 status = getattr(resp, "status", 200)
                 ctype = resp.headers.get("Content-Type", "")
+                _set_csrf(resp.headers.get("x-csrf-token", ""))
             if _is_auth_failure(status, ctype, raw):
                 clear_credential("HIS 返回未登录/无权限")
                 raise HisAuthExpired("HIS Cookie 已失效，请到 System 页面更新后重试")
@@ -286,8 +298,154 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
 
 
 # ---------------------------------------------------------------------------
+# 门户接口（租户切换 / 当前用户）— 与 chimerasite/api 不同前缀
+# ---------------------------------------------------------------------------
+
+def _portal_request(method: str, path: str, *, json_body: dict | None = None,
+                    timeout: float = 30, _skip_refresh: bool = False) -> dict:
+    ep = _resolve_endpoint()
+    sp = urllib.parse.urlsplit(ep["base"])
+    url = f"{sp.scheme}://{sp.netloc}{path}"
+    cred = _snapshot_cred()
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Referer": f"{sp.scheme}://{sp.netloc}/chimera/",
+        "Origin": f"{sp.scheme}://{sp.netloc}",
+        "X-CSRF-Token": cred.csrf,
+        "Cookie": cred.cookie,
+    }
+    data = json.dumps(json_body).encode("utf-8") if json_body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    kwargs = {}
+    if not ep["verify"]:
+        kwargs["context"] = ssl._create_unverified_context()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, **kwargs) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            ctype = resp.headers.get("Content-Type", "")
+            _set_csrf(resp.headers.get("x-csrf-token", ""))
+        if _is_auth_failure(getattr(resp, "status", 200), ctype, raw):
+            raise HisAuthExpired("HIS 门户会话已失效")
+        _mark_ok()
+        return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except Exception:
+            pass
+        if e.code in (401, 403) and not _skip_refresh:
+            # 刷新 x-csrf-token 后重试一次（门户会轮换 token）
+            if refresh_csrf():
+                return _portal_request(method, path, json_body=json_body,
+                                       timeout=timeout, _skip_refresh=True)
+        if _is_auth_failure(e.code, e.headers.get("Content-Type", "") if e.headers else "",
+                            body):
+            clear_credential(f"HIS 门户 HTTP {e.code}")
+            raise HisAuthExpired(
+                "HIS Cookie 已失效，请到 System 页面更新后重试") from e
+        raise HisError(f"HIS 门户请求失败: {method} {path} → HTTP {e.code}") from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise HisError(f"HIS 门户请求失败: {method} {path} → "
+                       f"{redact_secrets(str(e))}") from e
+
+
+def refresh_csrf() -> bool:
+    """从 workspace/current 响应头刷新 x-csrf-token。"""
+    try:
+        _portal_request(
+            "GET", "/portalsite/services/jalor/web/support/workspace/current",
+            timeout=15, _skip_refresh=True)
+        return True
+    except Exception:
+        return False
+
+
+def get_current_user() -> dict:
+    d = _portal_request("GET", "/portalsite/sys/getCurrentUser", timeout=20)
+    return d.get("obj") or {}
+
+
+def list_tenants(user_id: str) -> list[dict]:
+    """当前用户可见的租户列表（含 tid/name）。"""
+    d = _portal_request(
+        "GET", f"/portalsite/tenant/getTenantByUserId?userId={urllib.parse.quote(str(user_id))}",
+        timeout=30)
+    return d.get("list") or []
+
+
+_tenant_lock = threading.RLock()
+_tenant_tid = ""
+
+
+def switch_tenant(tid: str) -> None:
+    """切换当前会话租户（服务端状态，拉取结束后需切回）。"""
+    global _tenant_tid
+    if not tid:
+        return
+    _portal_request("POST", "/portalsite/tenant/setUserTenant",
+                    json_body={"tid": tid}, timeout=30)
+    _tenant_tid = tid
+
+
+def tenant_scope(tid: str):
+    """在指定租户下执行一段逻辑，结束后切回原租户。
+
+    租户是服务端会话状态，必须串行：拉取和评测取详情都通过此锁，
+    避免并发请求把会话切到别的租户。
+    """
+
+    class _Scope:
+        prev = ""
+
+        def __enter__(self):
+            global _tenant_tid
+            _tenant_lock.acquire()
+            self.prev = _tenant_tid
+            if not self.prev:
+                try:
+                    self.prev = str(get_current_user().get("tid") or "")
+                except Exception:
+                    self.prev = ""
+            if tid and tid != self.prev:
+                switch_tenant(tid)
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            global _tenant_tid
+            try:
+                if self.prev and _tenant_tid != self.prev:
+                    switch_tenant(self.prev)
+            except Exception as e:
+                log(_TAG, f"切回租户 {self.prev} 失败: {redact_secrets(str(e))}")
+            finally:
+                _tenant_lock.release()
+            return False
+
+    return _Scope()
+
+
+# ---------------------------------------------------------------------------
 # 读取接口
 # ---------------------------------------------------------------------------
+
+def list_all_projects(page_size: int = 500) -> list[dict]:
+    """跨租户全部项目（/project/all，带 sepTenantId）。"""
+    page = 1
+    out: list[dict] = []
+    while True:
+        d = _request("GET", "/project/all", params={
+            "page": page, "pageSize": page_size}, timeout=90)
+        obj = d.get("obj") or {}
+        rows = obj.get("projects") or obj.get("list") or []
+        out.extend(r for r in rows if isinstance(r, dict))
+        total = int(obj.get("total") or len(out))
+        if not rows or len(out) >= total:
+            break
+        page += 1
+    return out
+
 
 def list_projects() -> list[dict]:
     """全部项目（enablePage=false 只返回 id/name）。"""
