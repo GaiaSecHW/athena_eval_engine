@@ -31,6 +31,7 @@ his:
   api_url: "https://icsl.huawei.com/chimerasite/api"
   region: ""          # green / yellow；留空则从 System 页「环境标识」推断
   page_size: 1000
+  request_interval: 2 # 每次请求之间的最小间隔（秒），避免触发限流/风控
 
 # 漏洞中心（Chimera）— V-Bench 测评集的原始数据源，可作为基线数据源二选一
 vuln_center:

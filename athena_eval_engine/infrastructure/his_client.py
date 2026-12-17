@@ -21,8 +21,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
-from ..config_loader import HIS_API_URL, HIS_PAGE_SIZE
+from ..config_loader import HIS_API_URL, HIS_PAGE_SIZE, HIS_REQUEST_INTERVAL
 from .log_util import log
 
 _TAG = "HIS"
@@ -36,6 +37,22 @@ _HTTPS_BASE = f"https://{_HIS_NETLOC}{_HIS_PATH}"
 
 _endpoint_lock = threading.Lock()
 _endpoint: dict | None = None  # {"base": str, "verify": bool}
+
+# 请求限速：任意两次 HIS 访问至少间隔 HIS_REQUEST_INTERVAL 秒
+_throttle_lock = threading.Lock()
+_last_request_ts = 0.0
+
+
+def _throttle() -> None:
+    global _last_request_ts
+    interval = max(0.0, float(HIS_REQUEST_INTERVAL or 0))
+    if interval <= 0:
+        return
+    with _throttle_lock:
+        wait = interval - (time.monotonic() - _last_request_ts)
+        if wait > 0:
+            time.sleep(wait)
+        _last_request_ts = time.monotonic()
 
 _AUTH_HTML_MARKERS = ("没有权限", "no login", "login", "DOCTYPE html")
 
@@ -131,7 +148,9 @@ def credential_status() -> dict:
 
 
 def _iso(ts: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+    # 页面直接展示，固定北京时间，不依赖进程 TZ
+    return datetime.fromtimestamp(
+        ts, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _snapshot_cred() -> _Credential:
@@ -198,6 +217,7 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
     csrf_retried = False
 
     for attempt in range(retries):
+        _throttle()
         cred = _snapshot_cred()
         ep = _resolve_endpoint()
         base = ep["base"]
@@ -306,6 +326,7 @@ def _request(method: str, path: str, *, json_body: dict | None = None,
 
 def _portal_request(method: str, path: str, *, json_body: dict | None = None,
                     timeout: float = 30, _skip_refresh: bool = False) -> dict:
+    _throttle()
     ep = _resolve_endpoint()
     sp = urllib.parse.urlsplit(ep["base"])
     url = f"{sp.scheme}://{sp.netloc}{path}"
