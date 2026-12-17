@@ -125,6 +125,7 @@ def _normalize_summary(row: dict) -> dict:
         "breakpoint_distribution": _json_obj(row.get("breakpoint_distribution")),
         "project_id": row.get("project_id") or "",
         "task_id": row.get("task_id") or "",
+        "source": str(row.get("source") or "platform").strip().lower(),
         "annotation_stats": _json_obj(row.get("annotation_stats")),
     }
 
@@ -133,16 +134,25 @@ def _load_summaries(eids: list[str]) -> dict[str, dict]:
     """从 evaluation_summary 读汇总；旧评测缺行时从报告文件回填（一次性）。"""
     if not eids:
         return {}
-    cols = ", ".join(_SUMMARY_COLS)
+    cols = ", ".join(f"es.{c}" for c in _SUMMARY_COLS)
 
     def _query(cur):
         ph = ",".join(["%s"] * len(eids))
         cur.execute(
-            f"SELECT {cols} FROM evaluation_summary "
-            f"WHERE evaluation_id IN ({ph})",
+            f"SELECT {cols}, "
+            "JSON_UNQUOTE(JSON_EXTRACT(snap.config_json,'$.manifest.source')) "
+            "FROM evaluation_summary es "
+            "LEFT JOIN evaluation_snapshot snap "
+            "  ON snap.evaluation_id = es.evaluation_id "
+            f"WHERE es.evaluation_id IN ({ph})",
             tuple(eids),
         )
-        return [dict(zip(_SUMMARY_COLS, r)) for r in cur.fetchall()]
+        rows = []
+        for r in cur.fetchall():
+            d = dict(zip(_SUMMARY_COLS, r[:-1]))
+            d["source"] = r[-1] or "platform"
+            rows.append(d)
+        return rows
 
     try:
         rows = _db_query(_query)
@@ -470,17 +480,12 @@ def _aggregate_agent_fpr(summaries: dict[str, dict]) -> dict:
     return grouped
 
 
-def _aggregate_annotation_analysis(summaries: dict[str, dict]) -> dict:
-    """人工确认标注完整度（首页「人工确认分析」）。
+def _aggregate_annotation_for(summaries: dict[str, dict]) -> dict:
+    """人工确认标注完整度（单一来源）。
 
     同一任务可能被多次评测，按 (project_id, task_id) 去重、取最新评测，
     避免重复计数。只有填写了具体原因（下拉之外的扩展信息）的误报，
     才进入根因分析；这里展示整体标注质量和缺失率。
-
-    Returns:
-        {"total", "with_extension", "dropdown_only", "missing_rate",
-         "task_count", "by_reason": {reason: {total, with_extension,
-                                              dropdown_only}}}
     """
     latest: dict[tuple[str, str], dict] = {}
     for eid, s in summaries.items():
@@ -519,6 +524,20 @@ def _aggregate_annotation_analysis(summaries: dict[str, dict]) -> dict:
         "task_count": len(latest),
         "by_reason": by_reason,
     }
+
+
+def _aggregate_annotation_analysis(summaries: dict[str, dict]) -> dict:
+    """人工确认标注完整度（首页「人工确认分析」），平台与 HIS 分开统计。"""
+    overall = _aggregate_annotation_for(summaries)
+    overall["sources"] = {
+        "platform": _aggregate_annotation_for({
+            eid: s for eid, s in summaries.items()
+            if (s.get("source") or "platform") != "his"}),
+        "his": _aggregate_annotation_for({
+            eid: s for eid, s in summaries.items()
+            if (s.get("source") or "platform") == "his"}),
+    }
+    return overall
 
 
 def _query_dts_aggregate() -> dict:

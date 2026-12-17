@@ -156,27 +156,41 @@ async function renderHome(){
   $("view").innerHTML=html;
 }
 
-function renderAnnotationAnalysis(a){
+function annotationCard(title,a){
   a=a||{};
   var total=a.total||0;
-  if(!total)return '';
-  var by=a.by_reason||{};
-  var rows=Object.keys(by).sort(function(x,y){
-    return (by[y].total||0)-(by[x].total||0);
-  }).map(function(r){
-    var b=by[r]||{};var t=b.total||0;var e=b.with_extension||0;
-    var miss=(b.dropdown_only!=null)?b.dropdown_only:Math.max(0,t-e);
-    var p=t>0?((miss/t)*100).toFixed(0)+'%':'0%';
-    return '<tr><td>'+esc(r)+'</td><td class="num">'+t+'</td>'
-      +'<td class="num" style="color:var(--red)">'+miss+'</td>'
-      +'<td class="num">'+p+'</td></tr>';
-  }).join('');
+  var body='<div style="color:var(--sub);padding:10px 0">暂无数据</div>';
+  if(total){
+    var by=a.by_reason||{};
+    var rows=Object.keys(by).sort(function(x,y){
+      return (by[y].total||0)-(by[x].total||0);
+    }).map(function(r){
+      var b=by[r]||{};var t=b.total||0;var e=b.with_extension||0;
+      var miss=(b.dropdown_only!=null)?b.dropdown_only:Math.max(0,t-e);
+      var p=t>0?((miss/t)*100).toFixed(0)+'%':'0%';
+      return '<tr><td>'+esc(r)+'</td><td class="num">'+t+'</td>'
+        +'<td class="num" style="color:var(--red)">'+miss+'</td>'
+        +'<td class="num">'+p+'</td></tr>';
+    }).join('');
+    body='<div style="font-size:12px;color:var(--sub);margin-bottom:10px">「没填扩展」= 人工确认只选了下拉原因、未填写具体原因；这些误报不启动根因分析，已在任务报告「未生成 DTS 单的 Case」中列出。</div>'
+      +'<table class="matrix-table"><thead><tr><th>下拉原因</th><th>总数</th><th>没填扩展</th><th>没填占比</th></tr></thead><tbody>'+rows+'</tbody></table>';
+  }
   return '<div class="matrix-card">'
-    +'<div class="section-title">人工确认分析'
-    +'<span class="section-badge">'+total+' 条确认误报 · '+(a.task_count||0)+' 个任务</span></div>'
-    +'<div style="font-size:12px;color:var(--sub);margin-bottom:10px">「没填扩展」= 人工确认只选了下拉原因、未填写具体原因；这些误报不启动根因分析，已在任务报告「未生成 DTS 单的 Case」中列出。</div>'
-    +'<table class="matrix-table"><thead><tr><th>下拉原因</th><th>总数</th><th>没填扩展</th><th>没填占比</th></tr></thead><tbody>'+rows+'</tbody></table>'
-    +'</div>';
+    +'<div class="section-title">'+title
+    +'<span class="section-badge">'+(total?(total+' 条确认误报 · '+(a.task_count||0)+' 个任务'):'暂无数据')+'</span></div>'
+    +body+'</div>';
+}
+function renderAnnotationAnalysis(a){
+  a=a||{};
+  if(a.sources){
+    var p=a.sources.platform||{}, h=a.sources.his||{};
+    if(!(p.total||0) && !(h.total||0)) return '';
+    return '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px">'
+      +annotationCard('人工确认分析 · 平台',p)
+      +annotationCard('人工确认分析 · HIS 源',h)
+      +'</div>';
+  }
+  return annotationCard('人工确认分析',a);
 }
 
 function renderKPICard(label,value,icon,gradient){
