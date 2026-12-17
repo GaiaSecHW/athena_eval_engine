@@ -420,16 +420,6 @@ def _safe_update_dts_issue(dts_id: str, fields: dict) -> bool:
         ) from e
 
 
-def _claims_eliminated(issue: dict | None, is_vulnerable: bool) -> bool:
-    """按问题单类型解读 is_vulnerable：是否声称已消除。
-
-    FP：不再上报（is_vulnerable=False）才算消除；
-    FN：已经上报（is_vulnerable=True）才算消除。
-    """
-    is_fn = str((issue or {}).get("case_type") or "FP").upper() == "FN"
-    return bool(is_vulnerable) if is_fn else (not is_vulnerable)
-
-
 def _issue_card(issue: dict):
     """取问题单对应的五要素卡片：优先继承原 case，缺失再按问题单生成。"""
     try:
@@ -455,19 +445,19 @@ def _issue_card(issue: dict):
 
 
 def _is_same_vulnerability(vuln_title: str, vuln_description: str,
-                           issue: dict) -> bool:
+                           issue: dict) -> tuple[bool | None, str]:
     """用 LLM 判断提交的漏洞与问题单的漏洞是否为同一个。
 
-    只在 Agent 声称"已消除"时调用（FP=不再上报 is_vulnerable=False；
-    FN=已上报 is_vulnerable=True）：通过的前提是同一漏洞，防止拿另一个
-    漏洞冒充修复。声称"未消除"时不调用。
-    - 是同一个漏洞 → 允许回归确认
-    - 不是同一个漏洞 → 回归不通过（判定失败）
+    回归上报必须先过一致性校验：只有同一漏洞才参与回归验证，
+    不同漏洞直接拒绝、不写回问题单状态。
 
-    优先用五要素卡片（位置/根因锚点）比较；卡片生成失败时回退标题+描述。
+    优先用五要素卡片（入口/位置/根因锚点）比较；卡片生成失败时回退标题+描述。
 
     Returns:
-        True=同一漏洞，False=不同漏洞。LLM 失败时返回 True（保守放行）。
+        (same, reason)：
+        - True=同一漏洞，允许参与回归；
+        - False=不是同一漏洞，拒绝；
+        - None=无法判定（LLM 失败等），拒绝，不保守放行。
     """
 
     issue_title = issue.get("vuln_title", "")
@@ -487,10 +477,15 @@ def _is_same_vulnerability(vuln_title: str, vuln_description: str,
     sys_prompt = (
         "你是漏洞一致性判断助手。给定两个漏洞（A=提交待回归的漏洞，"
         "B=问题单记录的漏洞），判断它们是否为同一个漏洞。"
-        "判据：位置（漏洞点/函数+文件:行）与根因（可控输入经缺失校验"
-        "驱动危险操作）必须同时指向同一个漏洞；同一 sink 不同入口仍算"
-        "同一个漏洞；同模式不同 sink 不算；CWE 不同不能作为判定依据。"
-        "若某侧位置或根因是「未确认」，不得仅因此判为不同，需结合其余要素判断。"
+        "判据（必须同时满足）："
+        "1）入口一致：A 声明的入口（接口/端点/类/函数）必须与 B 记录的入口"
+        "指向同一个；2）位置一致：漏洞点/函数+文件:行必须指向同一个；"
+        "3）根因一致：可控输入经缺失校验驱动危险操作的数据流必须相同。"
+        "不同入口即使共用同一个 sink/危险操作，也判为不同漏洞。"
+        "若 A 的标题声明的入口/类/函数与其五要素/描述中的入口不一致，"
+        "且其中任一与 B 不一致，判为不同漏洞——自相矛盾的材料不能作为回归依据。"
+        "若某侧位置或根因是「未确认」，不得仅因此判为不同，需结合其余要素判断；"
+        "但入口不一致时直接判不同。CWE 不同不能作为判定依据。"
         "只输出一个 JSON 对象：{\"same\": true 或 false, "
         "\"reason\": \"简要说明\"}，不要输出其他内容。"
     )
@@ -519,10 +514,11 @@ def _is_same_vulnerability(vuln_title: str, vuln_description: str,
             temperature=0,
         )
         same = result.get("same")
-        return bool(same)
+        reason = str(result.get("reason") or "")
+        return bool(same), reason
     except Exception as e:
         log("DTS_API", f"regression 漏洞一致性判断失败: {e}")
-        return True  # LLM 失败保守放行
+        return None, f"一致性判断失败: {e}"
 
 
 def _locate_issue(req: "RegressionVerifyRequest") -> tuple[dict | None, str]:
@@ -548,7 +544,8 @@ def _locate_issue(req: "RegressionVerifyRequest") -> tuple[dict | None, str]:
 
 
 def _apply_verification(issue: dict, req: "RegressionVerifyRequest",
-                        match_method: str, same: bool = True,
+                        match_method: str, same: bool | None = True,
+                        same_reason: str = "",
                         result_id: int | None = None,
                         caller_service: str = "") -> dict:
     """根据 is_vulnerable（及一致性判定）更新问题单并写回归历史。
@@ -558,12 +555,66 @@ def _apply_verification(issue: dict, req: "RegressionVerifyRequest",
     回归状态在所有评测中一致。
 
     Args:
-        same: False 表示提交的漏洞与问题单不一致 → 回归不通过。
+        same: True=同一漏洞，允许回归；False=不是同一漏洞，拒绝；
+              None=无法判定，拒绝。拒绝时不写回问题单状态，只留回归记录。
+        same_reason: 一致性判断的说明，写入拒绝原因。
         result_id: 若已有「判定中」的占位记录，则原地补全而不是新增。
     """
 
     dts_id = req.dts_id or issue.get("dts_id", "")
     case_id = req.case_id or issue.get("case_id", "")
+
+    # 一致性校验不过：直接拒绝，不参与回归测试。
+    # 不更新问题单的 status/replay_result，避免把「另一个漏洞」的结论
+    # 写成本单的回归结果；只在回归历史里留一条 rejected 记录。
+    if same is not True:
+        import json as _json
+        if same is False:
+            replay_result = "not_same_vulnerability"
+            message = "提交的漏洞与问题单不是同一漏洞，已拒绝，不参与回归"
+        else:
+            replay_result = "same_vulnerability_unknown"
+            message = "无法判定提交的漏洞与问题单是否为同一漏洞，已拒绝，不参与回归"
+        if same_reason:
+            message = f"{message}：{same_reason}"
+        message = message[:500]
+        replay_payload = {
+            "task_id": req.task_id,
+            "case_id": case_id,
+            "vuln_title": req.vuln_title,
+            "vuln_description": req.vuln_description,
+            "is_vulnerable": req.is_vulnerable,
+            "result": replay_result,
+            "message": message,
+            "caller_service": caller_service or "unknown",
+            "same_vulnerability": False if same is False else None,
+        }
+        replay_data = _json.dumps(replay_payload, ensure_ascii=False)
+        if result_id is not None:
+            update_regression_result(
+                result_id, replay_result, "rejected", message, replay_data)
+        else:
+            insert_regression_result(
+                dts_id, req.task_id, case_id, match_method, req.is_vulnerable,
+                replay_result, "rejected", message, req.vuln_title, replay_data)
+        log("DTS_API",
+            f"regression_verify: 一致性校验未通过，拒绝回归 "
+            f"dts_id={dts_id} same={same} reason={same_reason}")
+        return {
+            "dts_id": dts_id,
+            "updated_dts_ids": [],
+            "case_id": case_id,
+            "task_id": req.task_id,
+            "vuln_title": req.vuln_title,
+            "vuln_description": req.vuln_description,
+            "is_vulnerable": req.is_vulnerable,
+            "result": replay_result,
+            "status": "rejected",
+            "message": message,
+            "match_method": match_method,
+            "same_vulnerability": False if same is False else None,
+            "issue": get_dts_issue(dts_id) or issue,
+        }
 
     # 误报与漏报的「已消除」方向相反：
     #   FP：agent 不再上报（is_vulnerable=False）→ 误报已消除
@@ -713,16 +764,16 @@ def _run_regression_async(req: "RegressionVerifyRequest", issue: dict | None,
                     f"dts_id={req.dts_id}")
                 return None
 
-        same = True
-        # 只有声称「已消除」时才做一致性判断：
-        # FP=不再上报、FN=已经上报；反向（声称未消除）直接判不通过。
-        if _claims_eliminated(issue, req.is_vulnerable) and (
-                req.vuln_title or req.vuln_description):
-            same = _is_same_vulnerability(
+        # 只要带漏洞信息就先做一致性判断：不是同一漏洞直接拒绝，
+        # 不参与回归测试（与声称「已消除 / 未消除」方向无关）。
+        same: bool | None = True
+        same_reason = ""
+        if req.vuln_title or req.vuln_description:
+            same, same_reason = _is_same_vulnerability(
                 req.vuln_title, req.vuln_description, issue)
         return _apply_verification(
-            issue, req, match_method, same, result_id=result_id,
-            caller_service=caller_service)
+            issue, req, match_method, same, same_reason=same_reason,
+            result_id=result_id, caller_service=caller_service)
     except HTTPException as he:
         log("DTS_API",
             f"regression_verify(async) 终止 dts_id={req.dts_id}: {he.detail}")
@@ -776,6 +827,11 @@ def regression_verify(req: RegressionVerifyRequest, request: Request):
     - 漏报（FN）：is_vulnerable=true 表示漏洞已上报（漏报已消除）→ passed；
       is_vulnerable=false 表示漏洞仍未被上报 → failed
 
+    同一漏洞校验：只要请求带 vuln_title/vuln_description，就先判断提交的
+    漏洞与问题单是否为同一个；不是同一漏洞（或无法判定）直接拒绝，
+    status=rejected、result=not_same_vulnerability，不写回问题单状态，
+    也不参与回归结论计算。
+
     定位问题单：dts_id 与 case_id 二选一，同时填写时优先 dts_id；
     两者都未填或都匹配不上时，用 LLM 在 task_id 下全部问题单中比对匹配。
 
@@ -826,11 +882,11 @@ def regression_verify(req: RegressionVerifyRequest, request: Request):
             )
 
     # ── 3. 纯 DB 路径：同步给出结论 ──
-    # 只有「问题单未定位」或「声称已消除且带漏洞信息」才需要 LLM：
-    # 声称未消除时直接判不通过，不调 LLM。
-    needs_llm = (issue is None) or (
-        _claims_eliminated(issue, req.is_vulnerable)
-        and bool(req.vuln_title or req.vuln_description))
+    # 只有「问题单未定位」或「带漏洞信息」才需要 LLM：
+    # 带漏洞信息时必须先做同一漏洞一致性校验，不同漏洞直接拒绝；
+    # 完全不带漏洞信息（仅 dts_id/case_id）才走纯 DB 路径。
+    needs_llm = (issue is None) or bool(
+        req.vuln_title or req.vuln_description)
     if not needs_llm:
         return _apply_verification(issue, req, match_method,
                                    caller_service=caller_service)
