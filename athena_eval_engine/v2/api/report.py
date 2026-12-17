@@ -143,6 +143,9 @@ def summary(project_id: str | None = None, task_id: str | None = None,
             kpi_sql += " WHERE " + " AND ".join(where)
         cur.execute(kpi_sql, tuple(params))
         kpi_row = cur.fetchone()
+        confirmed_total = (int(kpi_row[3] or 0) + int(kpi_row[4] or 0)
+                           + int(kpi_row[5] or 0))
+        vuln_total = int(kpi_row[2] or 0)
         kpi = {
             "project_count": kpi_row[0],
             "task_count": kpi_row[1],
@@ -150,6 +153,8 @@ def summary(project_id: str | None = None, task_id: str | None = None,
             "confirmed_vulnerable": kpi_row[3],
             "confirmed_not_vulnerable": kpi_row[4],
             "confirmed_fp": kpi_row[5],
+            "confirmed_total": confirmed_total,
+            "confirm_rate": (confirmed_total / vuln_total) if vuln_total else None,
         }
         # 总数（不含无任务项目补的 0 行）
         count_sql = "SELECT COUNT(*) FROM project_task_summary WHERE task_id != ''"
