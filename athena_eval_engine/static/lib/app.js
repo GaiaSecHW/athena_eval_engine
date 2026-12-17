@@ -54,7 +54,19 @@ async function jgetAllEvaluations(){
 }
 
 // 格式化
-function fmtDate(s){if(!s)return'-';const d=new Date(s+'Z');if(isNaN(d))return s;const b=new Date(d.getTime()+8*3600000);const p=n=>String(n).padStart(2,'0');return b.getUTCFullYear()+'-'+p(b.getUTCMonth()+1)+'-'+p(b.getUTCDate())+' '+p(b.getUTCHours())+':'+p(b.getUTCMinutes());}
+function fmtDate(s){
+  if(!s)return'-';
+  const str=String(s).trim();
+  // 带显式时区（Z / ±HH:MM）按该时区解析；无时区的 DB DATETIME 视为 UTC
+  // （MySQL NOW()/CURRENT_TIMESTAMP 存的是 UTC）；其余尽力解析。
+  let d;
+  if(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(str)){d=new Date(str);}
+  else if(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(str)){d=new Date(str.replace(' ','T')+'Z');}
+  else{d=new Date(str);}
+  if(isNaN(d.getTime()))return str;
+  const b=new Date(d.getTime()+8*3600000);const p=n=>String(n).padStart(2,'0');
+  return b.getUTCFullYear()+'-'+p(b.getUTCMonth()+1)+'-'+p(b.getUTCDate())+' '+p(b.getUTCHours())+':'+p(b.getUTCMinutes());
+}
 function fmtTs(ts){if(!ts)return'';const d=new Date(ts+8*3600000);const p=n=>String(n).padStart(2,'0');return p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds());}
 function fmtPct(v){if(v===null||v===undefined)return'<span class="na">NA</span>';return(v*100).toFixed(1)+'%';}
 

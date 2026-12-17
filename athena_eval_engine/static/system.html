@@ -332,7 +332,7 @@ async function loadAutoEval(){
 }
 function renderAutoEvalLast(r){
   if(!r||!r.at)return '<span style="color:var(--sub)">尚未运行过</span>';
-  var lines=['<b>上次运行：</b>'+esc(r.at)];
+  var lines=['<b>上次运行：</b>'+esc(fmtDate(r.at))];
   if(r.config){lines.push('<span style="color:var(--sub);font-size:12px">参数：确认率 ≥'+Math.round((r.config.min_confirm_rate??1)*100)+'% · 误报率 ≥'+Math.round((r.config.min_fpr??0.3)*100)+'% · 结束 '+esc(r.config.max_finished_days??45)+' 天内</span>');}
   if(r.skipped_run){lines.push('<span style="color:var(--amber)">开关关闭，未运行</span>');}
   else{lines.push('候选 <b>'+esc(r.candidates??0)+'</b> 个 · 创建 <b style="color:var(--green)">'+esc(r.created??0)+'</b> 个 · 跳过 <b style="color:var(--amber)">'+esc(r.skipped??0)+'</b> 个');

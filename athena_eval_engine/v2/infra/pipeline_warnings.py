@@ -24,7 +24,7 @@
 from __future__ import annotations
 
 import threading
-import time
+from datetime import datetime, timedelta, timezone
 
 # 告警结构: {source, type, severity, message, case_id, timestamp}
 # severity: "warning"（数据降级但评测继续）| "error"（数据缺失影响结果可信度）
@@ -58,7 +58,9 @@ def add(
             "severity": severity,
             "message": message,
             "case_id": case_id,
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            # 页面直接展示，必须是北京时间（不依赖进程 TZ）
+            "timestamp": datetime.now(
+                timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S"),
         })
 
 

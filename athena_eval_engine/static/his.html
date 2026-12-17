@@ -107,7 +107,7 @@ function render(){
     : '<span class="his-err">未配置</span>';
   var pullText = p.running
     ? '拉取中：'+esc(p.phase||'')+' · 租户 '+esc(p.tenant_index||0)+'/'+esc(p.tenant_total||0)+' '+(p.current_tenant?('['+esc(p.current_tenant)+']'):'')+' · 项目 '+esc(p.project_index||0)+'/'+esc(p.project_total||0)+' · 任务 '+esc(p.task_total||0)+' · case '+esc(p.case_total||0)+' · 详情 '+esc(p.detail_ok||0)+'/'+esc(p.detail_total||0)+'（跳过 '+esc(p.detail_skipped||0)+'）'
-    : (l.batch_id ? ('最近批次 '+esc(l.batch_id)+' · '+esc(l.status||'')+' · 租户 '+esc(l.tenant_ok||0)+'/'+esc(l.tenant_total||0)+' · 项目 '+esc(l.project_ok||0)+'/'+esc(l.project_total||0)+' · 任务 '+esc(l.task_total||0)+' · case '+esc(l.case_total||0)+' · 详情 '+esc(l.detail_ok||0)+'/'+esc(l.detail_total||0)+'（跳过 '+esc(l.detail_skipped||0)+'）'+' · '+esc(l.finished_at||'-')) : '尚无拉取记录');
+    : (l.batch_id ? ('最近批次 '+esc(l.batch_id)+' · '+esc(l.status||'')+' · 租户 '+esc(l.tenant_ok||0)+'/'+esc(l.tenant_total||0)+' · 项目 '+esc(l.project_ok||0)+'/'+esc(l.project_total||0)+' · 任务 '+esc(l.task_total||0)+' · case '+esc(l.case_total||0)+' · 详情 '+esc(l.detail_ok||0)+'/'+esc(l.detail_total||0)+'（跳过 '+esc(l.detail_skipped||0)+'）'+' · '+esc(fmtDate(l.finished_at)||'-')) : '尚无拉取记录');
   var failed=(l.failed_projects||[]).map(function(f){return esc(f.project_name||f.project_id)+'：'+esc(f.error||'');}).join('<br>');
   var ar=a.last_run||{};
 
@@ -148,14 +148,14 @@ function render(){
   '<div class="card"><h3>自动测评</h3>'+
   '<div class="his-note">复用系统「自动化」配置：确认率 ≥ '+pct(a.min_confirm_rate)+'、误报率 ≥ '+pct(a.min_fpr)+'、任务结束 ≤ '+esc(a.max_finished_days||'-')+' 天。HIS 仅运行态，且只对本区、本次成功项目触发。</div>'+
   '<div class="his-kv" style="margin-top:10px"><span>开关</span><span>'+(a.enabled?'<span class="his-ok">开启</span>':'<span class="his-warn">关闭</span>')+'</span></div>'+
-  '<div class="his-kv"><span>上次运行</span><span>'+esc(ar.at||'-')+' · 候选 '+esc(ar.candidates||0)+' · 创建 '+esc(ar.created||0)+' · 跳过 '+esc(ar.skipped||0)+'</span></div>'+
+  '<div class="his-kv"><span>上次运行</span><span>'+esc(fmtDate(ar.at))+' · 候选 '+esc(ar.candidates||0)+' · 创建 '+esc(ar.created||0)+' · 跳过 '+esc(ar.skipped||0)+'</span></div>'+
   '<div style="margin-top:10px"><button class="btn" onclick="runAuto()">立即再跑一轮</button></div>'+
   '<div id="auto-msg" class="his-msg"></div></div>'+
 
   '<div class="card"><h3>快照概览</h3>'+
-  '<div class="his-kv"><span>最近拉取</span><span>'+esc(l.finished_at||l.started_at||'-')+'</span></div>'+
+  '<div class="his-kv"><span>最近拉取</span><span>'+esc(fmtDate(l.finished_at||l.started_at))+'</span></div>'+
   '<div class="his-kv"><span>任务 / case</span><span>'+esc(l.task_total||0)+' / '+esc(l.case_total||0)+'</span></div>'+
-  '<div class="his-kv"><span>数据时间</span><span>pulled_at '+esc(l.finished_at||'-')+'</span></div></div>'+
+  '<div class="his-kv"><span>数据时间</span><span>pulled_at '+esc(fmtDate(l.finished_at))+'</span></div></div>'+
   '</div>'+
 
   '<div class="card"><h3>本区任务</h3>'+

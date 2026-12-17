@@ -98,7 +98,13 @@ function fmtUpdated(t){
 
 function fmtTaskTime(t){
   if(!t)return "-";
-  return String(t).replace("T"," ").slice(0,16);
+  const s=String(t).trim();
+  // 平台任务时间：无时区即北京时间，原样展示；带时区则换算到北京时间
+  if(!/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s))return s.replace("T"," ").slice(0,16);
+  const d=new Date(s);
+  if(isNaN(d.getTime()))return s.replace("T"," ").slice(0,16);
+  const b=new Date(d.getTime()+8*3600000),p=n=>String(n).padStart(2,"0");
+  return b.getUTCFullYear()+"-"+p(b.getUTCMonth()+1)+"-"+p(b.getUTCDate())+" "+p(b.getUTCHours())+":"+p(b.getUTCMinutes());
 }
 
 function monthsAgo(months){
@@ -309,7 +315,7 @@ function render(d){
     // 启动失败标记：未评测但 create() 曾失败（evaluation 表无记录）
     const sf=(!deleted && !i.evaluation_status)?i.start_failure:null;
     const sfErr=sf?(sf.last_error||''):'';
-    const sfTitle=sf?[sf.last_failed_at?('失败时间：'+(sf.last_failed_at||'').replace('T',' ').slice(0,19)):'','原因：'+sfErr].filter(Boolean).join('\n'):'';
+    const sfTitle=sf?[sf.last_failed_at?('失败时间：'+fmtDate(sf.last_failed_at)):'','原因：'+sfErr].filter(Boolean).join('\n'):'';
     const sfHtml=sf?'<div style="margin-top:4px"><span title="'+esc(sfTitle)+'" style="display:inline-block;background:rgba(220,38,38,.1);color:var(--red);border:1px solid rgba(220,38,38,.25);border-radius:8px;padding:1px 6px;font-size:11px;font-weight:600;cursor:help">启动失败'+(sf.attempt_count>1?' ×'+sf.attempt_count:'')+'</span><div title="'+esc(sfErr)+'" style="color:var(--red);font-size:11px;margin-top:2px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(sfErr)+'</div></div>':'';
     const changed=i.annotation_changed===true;
     const ev=(deleted?'<span style="color:var(--gray)">任务在平台已删除</span>':(i.evaluation_status?'<a href="'+_INGRESS+'/evals/'+i.evaluation_id+'" target="_blank" style="color:'+(STATUS_COLOR[i.evaluation_status]||'inherit')+';font-weight:600;text-decoration:none;border-bottom:1px dashed currentColor">'+(STATUS_LABEL[i.evaluation_status]||i.evaluation_status)+'</a>':'<span style="color:var(--sub)">未评测</span>'))+(changed?' <span style="background:rgba(217,119,6,.12);color:var(--amber);border:1px solid rgba(217,119,6,.3);border-radius:8px;padding:1px 6px;font-size:11px;font-weight:600;cursor:help" title="评测完成后人工标注已变化，建议重新发起测评">标注已变化</span>':'');
@@ -346,8 +352,8 @@ function render(d){
     <td class="num">${i.confirmed_not_vulnerable||0}</td>
     <td class="num" style="font-weight:700;color:${i.fpr!=null?(i.fpr<0.3?'var(--green)':i.fpr<0.5?'var(--amber)':'var(--red)'):'inherit'}">${fpr}</td>
     <td class="num" style="font-weight:700;color:${i.confirm_rate!=null?(i.confirm_rate>=0.7?'var(--green)':i.confirm_rate>=0.5?'var(--amber)':'var(--red)'):'inherit'}">${cr}</td>
-    <td class="task" title="${esc(i.task_started_at||'')}">${fmtTaskTime(i.task_started_at)}</td>
-    <td class="task" title="${esc(i.task_finished_at||'')}">${fmtTaskTime(i.task_finished_at)}${expired?' <span style="color:var(--red);font-size:11px;font-weight:600">已过期</span>':''}</td>
+    <td class="task" title="${esc(fmtTaskTime(i.task_started_at))}">${fmtTaskTime(i.task_started_at)}</td>
+    <td class="task" title="${esc(fmtTaskTime(i.task_finished_at))}">${fmtTaskTime(i.task_finished_at)}${expired?' <span style="color:var(--red);font-size:11px;font-weight:600">已过期</span>':''}</td>
     <td>${op}</td>
   </tr>`;
   }).join("");

@@ -143,7 +143,7 @@ function rbRender(snap){
   document.getElementById('rb-meta').innerHTML =
       '<span>统计窗口：<b>'+esc(snap.window_start_local||'-')+' ~ '+esc(snap.window_end_local||'-')+'</b></span>'
     + '<span>周期：<b>'+esc(snap.label||'')+' '+esc(snap.period_key||'')+'</b></span>'
-    + '<span>快照生成：<b>'+esc((snap.generated_at||'').replace('T',' ').slice(0,19)||'-')+'</b></span>'
+    + '<span>快照生成：<b>'+esc(fmtDate(snap.generated_at))+'</b></span>'
     + '<span>环境：<b>'+esc(snap.env_name||'-')+'</b></span>';
   // 报告正文由平台生成（含受控的 <span> 样式），仅把换行转成 <br>
   var html=(snap.leader_text||'').replace(/\n/g,'<br>');

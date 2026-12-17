@@ -218,6 +218,14 @@ async function renderDtsDetailPage(dtsId){
         html+='<div style="margin-top:8px;font-size:14px;color:var(--sub);margin-bottom:4px">漏洞摘要</div>'
           +'<div style="font-size:14px;padding:10px 12px;background:var(--p2);border-radius:8px;white-space:pre-wrap">'+esc(caseData.summary)+'</div>';
       }
+      if(caseData.description){
+        // 漏洞详情：基线对应的原始漏洞报告（Markdown 原文），
+        // 默认收起，避免超长报告撑满页面；点击展开查看完整内容。
+        html+='<details style="margin-top:8px">'
+          +'<summary style="font-size:14px;color:var(--sub);cursor:pointer;user-select:none">漏洞详情</summary>'
+          +'<div style="margin-top:4px;font-size:14px;padding:10px 12px;background:var(--p2);border-radius:8px;white-space:pre-wrap;word-break:break-word">'+esc(caseData.description)+'</div>'
+          +'</details>';
+      }
       if(caseData.human_confirmation_summary){
         var _adjOp=caseData.human_confirmation_operator||'';
         var _adjAt=caseData.human_confirmation_confirmed_at||'';
@@ -850,14 +858,18 @@ async function renderDtsDetailPage(dtsId){
         var pend=h.status==='evaluating';
         var err=h.status==='error';
         var ongoing=(h.replay_result==='still_vulnerable'||h.replay_result==='still_missed');
-        var color=ok?'var(--green)':(ongoing?'var(--red)':(err?'var(--red)':'var(--gray)'));
+        var notSame=(h.replay_result==='not_same_vulnerability');
+        var unknownSame=(h.replay_result==='same_vulnerability_unknown');
+        var color=ok?'var(--green)':(ongoing?'var(--red)':((err||notSame||unknownSame)?'var(--amber)':'var(--gray)'));
         var label=h.replay_result==='false_positive_resolved'?'误报已消除'
           :h.replay_result==='false_negative_resolved'?'漏报已消除'
           :h.replay_result==='still_vulnerable'?'漏洞仍存在'
           :h.replay_result==='still_missed'?'漏洞仍未被上报'
+          :notSame?'不是同一漏洞（已拒绝）'
+          :unknownSame?'无法判定是否同一漏洞（已拒绝）'
           :(pend?'判定中':(err?'判定失败':'-'));
         var mm=h.match_method==='llm'?'LLM 匹配':(h.match_method||'-');
-        var ts=String(h.submitted_at||'').replace('T',' ').slice(0,19);
+        var ts=fmtDate(h.submitted_at);
         var rd={};
         try{ rd=h.replay_data?JSON.parse(h.replay_data):{}; }catch(e){}
         var hTitle=rd.vuln_title||h.vuln_title||'';
@@ -869,7 +881,7 @@ async function renderDtsDetailPage(dtsId){
           +'<td style="padding:6px 8px;font-family:monospace;font-size:12px">'+esc(rd.caller_service||h.caller_service||'unknown')+'</td>'
           +'<td style="padding:6px 8px">'+mm+'</td>'
           +'<td style="padding:6px 8px"><span style="color:'+color+';font-weight:600">'+label+'</span></td>'
-          +'<td style="padding:6px 8px">'+String(h.status||'')+'</td>'
+          +'<td style="padding:6px 8px">'+(h.status==='rejected'?'已拒绝':String(h.status||''))+'</td>'
           +'<td style="padding:6px 8px;font-family:monospace;font-size:12px">'+String(h.task_id||'')+'</td>'
           +'<td style="padding:6px 8px">'+esc(h.message||'')+'</td>'
           +'</tr>';
