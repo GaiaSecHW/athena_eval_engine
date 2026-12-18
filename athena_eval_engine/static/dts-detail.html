@@ -854,7 +854,6 @@ async function renderDtsDetailPage(dtsId){
         +'<th style="padding:6px 8px">上报原始结论</th>'
         +'<th style="padding:6px 8px">回归结果</th>'
         +'<th style="padding:6px 8px">问题单状态</th>'
-        +'<th style="padding:6px 8px">任务 ID</th>'
         +'<th style="padding:6px 8px">说明</th></tr></thead><tbody>';
       d.regression_history.forEach(function(h){
         var ok=(h.replay_result==='false_positive_resolved'||h.replay_result==='false_negative_resolved');
@@ -889,7 +888,6 @@ async function renderDtsDetailPage(dtsId){
           +'<td style="padding:6px 8px"><span style="color:'+rawColor+';font-weight:600">'+rawLabel+'</span></td>'
           +'<td style="padding:6px 8px"><span style="color:'+color+';font-weight:600">'+label+'</span></td>'
           +'<td style="padding:6px 8px">'+(h.status==='rejected'?'已拒绝':String(h.status||''))+'</td>'
-          +'<td style="padding:6px 8px;font-family:monospace;font-size:12px">'+String(h.task_id||'')+'</td>'
           +'<td style="padding:6px 8px">'+esc(h.message||'')+'</td>'
           +'</tr>';
       });
