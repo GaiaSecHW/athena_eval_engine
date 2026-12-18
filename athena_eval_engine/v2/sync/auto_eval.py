@@ -224,6 +224,7 @@ def _run_once_inner(force: bool) -> dict:
         evaluation_name: str
         kg_project_id: str
         kg_task_id: str
+        source = "platform"
         benchmark_source = "vuln_center"
         benchmark_set_id: str
         vc_source_task_id: str
