@@ -275,6 +275,56 @@ def get_dts_issue(dts_id: str) -> dict | None:
         return None
     result = _row_to_dict(row)
 
+    # 项目/任务名称：优先取评测创建时固化的 manifest（任务后续被删除也能显示），
+    # 缺失时按 task_id 回退到平台/HIS 汇总表。
+    result["project_id"] = ""
+    result["project_name"] = ""
+    result["task_name"] = ""
+    try:
+        eid = result.get("evaluation_id") or ""
+        tid = result.get("task_id") or ""
+
+        def _names(cur):
+            cfg = None
+            if eid:
+                cur.execute(
+                    "SELECT config_json FROM evaluation_snapshot "
+                    "WHERE evaluation_id=%s", (eid,))
+                r = cur.fetchone()
+                if r and r[0]:
+                    cfg = json.loads(r[0]) if isinstance(r[0], str) else r[0]
+            m = (cfg or {}).get("manifest") or {}
+            pid = str(m.get("benchmark_set_id") or "")
+            pname = str(m.get("vc_source_project_name")
+                        or m.get("vbench_project_name") or "")
+            tname = str(m.get("vc_source_task_name") or "")
+            if (not pid or not pname or not tname) and tid:
+                cur.execute(
+                    "SELECT project_id, project_name, task_name "
+                    "FROM project_task_summary WHERE task_id=%s LIMIT 1",
+                    (tid,))
+                r = cur.fetchone()
+                if r:
+                    pid = pid or str(r[0] or "")
+                    pname = pname or str(r[1] or "")
+                    tname = tname or str(r[2] or "")
+            if (not pid or not pname or not tname) and tid:
+                cur.execute(
+                    "SELECT project_id, project_name, name "
+                    "FROM his_task_summary WHERE task_id=%s LIMIT 1",
+                    (tid,))
+                r = cur.fetchone()
+                if r:
+                    pid = pid or str(r[0] or "")
+                    pname = pname or str(r[1] or "")
+                    tname = tname or str(r[2] or "")
+            return pid, pname, tname
+
+        (result["project_id"], result["project_name"],
+         result["task_name"]) = _db_query(_names)
+    except Exception as e:
+        log("DTS_REPO", f"读取项目/任务名称失败 dts_id={dts_id}: {e}")
+
     # 读取完整根因分析数据文件
     analysis_data_path = result.get("analysis_data_path")
     if analysis_data_path:

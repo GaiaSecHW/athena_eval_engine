@@ -201,7 +201,9 @@ async function renderDtsDetailPage(dtsId){
       +(d.invalid_reason
         ?'<div style="grid-column:1/-1"><span style="color:var(--gray)">失效原因：</span><b style="color:var(--amber)">'+esc(d.invalid_reason)+'</b></div>'
         :'')
-      +'<div><span style="color:var(--gray)">任务 ID：</span><b style="font-family:monospace;font-size:12px">'+esc(d.task_id||'-')+'</b></div>'
+      +'<div style="grid-column:1/-1"><span style="color:var(--gray)">项目：</span><b>'+esc(d.project_name||'-')+(d.project_id?' ('+esc(d.project_id)+')':'')+'</b>'
+      +'<span style="color:var(--sub);margin:0 8px">·</span>'
+      +'<span style="color:var(--gray)">任务：</span><b>'+esc(d.task_name||'-')+(d.task_id?' ('+esc(d.task_id)+')':'')+'</b></div>'
       +'<div><span style="color:var(--gray)">类型：</span><b>'+esc(caseTypeLabel)+'</b></div>'
       +'<div><span style="color:var(--gray)">Agent：</span><b>'+esc(agentLabel)+'</b></div>'
       +'<div><span style="color:var(--gray)">责任方：</span><b>'+esc(respLabel)+'</b></div>'
@@ -830,7 +832,7 @@ async function renderDtsDetailPage(dtsId){
           html+='<div style="margin-top:12px;font-size:14px">';
           html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归漏洞标题：</span>'+dtsTextView(rd.vuln_title,'回归漏洞标题',80)+'</div>';
           html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归漏洞描述：</span>'+dtsTextView(rd.vuln_description,'回归漏洞描述',120)+'</div>';
-          if(rd.is_vulnerable!==undefined){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">是否仍有漏洞：</span><b>'+(rd.is_vulnerable?'是':'否')+'</b></div>';}
+          if(rd.is_vulnerable!==undefined){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">上报原始结论：</span><b style="color:'+(rd.is_vulnerable?'var(--red)':'var(--green)')+'">'+(rd.is_vulnerable?'漏洞':'非漏洞')+'</b></div>';}
           if(rd.caller_service){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归方：</span><b style="font-family:monospace;font-size:12px">'+esc(rd.caller_service)+'</b></div>';}
           if(rd.message){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">结论：</span>'+esc(rd.message)+'</div>';}
           html+='</div>';
@@ -849,7 +851,8 @@ async function renderDtsDetailPage(dtsId){
         +'<th style="padding:6px 8px">回归漏洞描述</th>'
         +'<th style="padding:6px 8px">回归方</th>'
         +'<th style="padding:6px 8px">匹配方式</th>'
-        +'<th style="padding:6px 8px">结果</th>'
+        +'<th style="padding:6px 8px">上报原始结论</th>'
+        +'<th style="padding:6px 8px">回归结果</th>'
         +'<th style="padding:6px 8px">问题单状态</th>'
         +'<th style="padding:6px 8px">任务 ID</th>'
         +'<th style="padding:6px 8px">说明</th></tr></thead><tbody>';
@@ -874,12 +877,16 @@ async function renderDtsDetailPage(dtsId){
         try{ rd=h.replay_data?JSON.parse(h.replay_data):{}; }catch(e){}
         var hTitle=rd.vuln_title||h.vuln_title||'';
         var hDesc=rd.vuln_description||'';
+        var rawVuln=(rd.is_vulnerable!==undefined&&rd.is_vulnerable!==null)?rd.is_vulnerable:h.is_vulnerable;
+        var rawLabel=(rawVuln===undefined||rawVuln===null)?'-':(rawVuln?'漏洞':'非漏洞');
+        var rawColor=(rawVuln===undefined||rawVuln===null)?'var(--gray)':(rawVuln?'var(--red)':'var(--green)');
         html+='<tr style="border-top:1px solid var(--p2)">'
           +'<td style="padding:6px 8px;white-space:nowrap">'+ts+'</td>'
           +'<td style="padding:6px 8px;max-width:260px">'+dtsTextView(hTitle,'回归漏洞标题',50)+'</td>'
           +'<td style="padding:6px 8px;max-width:260px">'+dtsTextView(hDesc,'回归漏洞描述',60)+'</td>'
           +'<td style="padding:6px 8px;font-family:monospace;font-size:12px">'+esc(rd.caller_service||h.caller_service||'unknown')+'</td>'
           +'<td style="padding:6px 8px">'+mm+'</td>'
+          +'<td style="padding:6px 8px"><span style="color:'+rawColor+';font-weight:600">'+rawLabel+'</span></td>'
           +'<td style="padding:6px 8px"><span style="color:'+color+';font-weight:600">'+label+'</span></td>'
           +'<td style="padding:6px 8px">'+(h.status==='rejected'?'已拒绝':String(h.status||''))+'</td>'
           +'<td style="padding:6px 8px;font-family:monospace;font-size:12px">'+String(h.task_id||'')+'</td>'
