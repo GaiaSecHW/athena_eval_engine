@@ -550,7 +550,10 @@ def _query_dts_aggregate() -> dict:
                 {"agent": str, "issues": N, "fp": N, "fn": N,
                  "reg_passed": N, "reg_failed": N},
             ],
+            "agent_detail_by_mode": {"runtime": [...], "dev": [...],
+                                     "unknown": [...]},
             "post_stats": {"passed": N, "failed": N},   # 全局回归验证数
+            "post_stats_by_mode": {"runtime": {"FP": {...}, "FN": {...}}, ...},
             "dts": {"by_status": {}, "by_cause_code": {}, "by_agent_type": {},
                     "by_case_type": {}, "total": N},
         }
@@ -571,42 +574,71 @@ def _query_dts_aggregate() -> dict:
                     continue
                 matrix.setdefault(cause, {})[at] = matrix.get(cause, {}).get(at, 0) + cnt
 
-        # 2. agent 维度明细：agent_type × case_type × status
+        # 2. agent 维度明细：eval_mode × agent_type × case_type × status
+        #    DTS 问题单没有 eval_mode 列，关联 evaluation_summary 取评测模式；
+        #    旧评测缺 summary 时归入 unknown。
         cur.execute(
-            "SELECT agent_type, case_type, status, COUNT(*) FROM dts_issue "
-            "GROUP BY agent_type, case_type, status"
+            "SELECT COALESCE(es.eval_mode, 'unknown') AS m, "
+            "       d.agent_type, d.case_type, d.status, COUNT(*) "
+            "FROM dts_issue d "
+            "LEFT JOIN evaluation_summary es "
+            "  ON es.evaluation_id = d.evaluation_id "
+            "GROUP BY m, d.agent_type, d.case_type, d.status"
         )
         agent_agg: dict[str, dict] = {}
-        for agents, case_type, status, cnt in cur.fetchall():
+        agent_agg_by_mode: dict[str, dict] = {
+            "runtime": {}, "dev": {}, "unknown": {}}
+
+        def _add_agent(bucket_map: dict, at: str, case_type: str,
+                       status: str, cnt: int) -> None:
+            a = bucket_map.setdefault(
+                at, {"issues": 0, "fp": 0, "fn": 0,
+                     "reg_passed": 0, "reg_failed": 0})
+            a["issues"] += cnt
+            if case_type == "FP":
+                a["fp"] += cnt
+            elif case_type == "FN":
+                a["fn"] += cnt
+            if status == "passed":
+                a["reg_passed"] += cnt
+            elif status == "failed":
+                a["reg_failed"] += cnt
+
+        for mode, agents, case_type, status, cnt in cur.fetchall():
+            if not agents:
+                continue
+            mode = mode if mode in agent_agg_by_mode else "unknown"
             for at in str(agents).split(","):
                 at = at.strip()
                 if not at:
                     continue
-                a = agent_agg.setdefault(at, {"issues": 0, "fp": 0, "fn": 0,
-                                              "reg_passed": 0, "reg_failed": 0})
-                a["issues"] += cnt
-                if case_type == "FP":
-                    a["fp"] += cnt
-                elif case_type == "FN":
-                    a["fn"] += cnt
-                if status == "passed":
-                    a["reg_passed"] += cnt
-                elif status == "failed":
-                    a["reg_failed"] += cnt
+                _add_agent(agent_agg, at, case_type, status, cnt)
+                _add_agent(agent_agg_by_mode[mode], at, case_type, status, cnt)
 
-        # 3. 全局回归验证统计（不区分 agent）
+        # 3. 回归验证统计：全局 + 按 eval_mode
         cur.execute(
-            "SELECT case_type, status, COUNT(*) FROM dts_issue "
-            "GROUP BY case_type, status"
+            "SELECT COALESCE(es.eval_mode, 'unknown') AS m, "
+            "       d.case_type, d.status, COUNT(*) "
+            "FROM dts_issue d "
+            "LEFT JOIN evaluation_summary es "
+            "  ON es.evaluation_id = d.evaluation_id "
+            "GROUP BY m, d.case_type, d.status"
         )
         post: dict = {"FP": {"passed": 0, "failed": 0},
                       "FN": {"passed": 0, "failed": 0}}
-        for case_type, status, cnt in cur.fetchall():
-            bucket = post.setdefault(case_type or "FP", {"passed": 0, "failed": 0})
-            if status == "passed":
-                bucket["passed"] += cnt
-            elif status == "failed":
-                bucket["failed"] += cnt
+        post_by_mode: dict[str, dict] = {
+            mode: {"FP": {"passed": 0, "failed": 0},
+                   "FN": {"passed": 0, "failed": 0}}
+            for mode in ("runtime", "dev", "unknown")}
+        for mode, case_type, status, cnt in cur.fetchall():
+            mode = mode if mode in post_by_mode else "unknown"
+            for bucket in (post, post_by_mode[mode]):
+                b = bucket.setdefault(
+                    case_type or "FP", {"passed": 0, "failed": 0})
+                if status == "passed":
+                    b["passed"] += cnt
+                elif status == "failed":
+                    b["failed"] += cnt
 
         # 4. 全局统计（复用 get_dts_stats 口径）
         cur.execute("SELECT status, COUNT(*) FROM dts_issue GROUP BY status")
@@ -624,10 +656,19 @@ def _query_dts_aggregate() -> dict:
             ({"agent": at, **agg} for at, agg in agent_agg.items()),
             key=lambda x: -x["issues"],
         )
+        agent_detail_by_mode = {
+            mode: sorted(
+                ({"agent": at, **agg} for at, agg in bucket.items()),
+                key=lambda x: -x["issues"],
+            )
+            for mode, bucket in agent_agg_by_mode.items()
+        }
         return {
             "cause_agent_matrix": matrix,
             "agent_detail": agent_detail,
+            "agent_detail_by_mode": agent_detail_by_mode,
             "post_stats": post,
+            "post_stats_by_mode": post_by_mode,
             "dts": {
                 "by_status": by_status,
                 "by_cause_code": by_cause,
@@ -706,10 +747,20 @@ def get_dashboard_overview():
     post_fpr = (fp_post.get("failed", 0) / fp_denom) if fp_denom > 0 else None
     fn_denom = fn_post.get("passed", 0) + fn_post.get("failed", 0)
     post_fnr = (fn_post.get("failed", 0) / fn_denom) if fn_denom > 0 else None
+    # 按 eval_mode 分别计算回归后误报率/漏报率，不再把全局值广播给所有模式
+    post_by_mode = agg.get("post_stats_by_mode") or {}
     for mode in ("runtime", "dev", "unknown"):
-        overall_by_mode[mode]["post_fpr"] = post_fpr
+        p = post_by_mode.get(mode) or {}
+        fp_p = p.get("FP") or {"passed": 0, "failed": 0}
+        fn_p = p.get("FN") or {"passed": 0, "failed": 0}
+        d_fp = fp_p.get("passed", 0) + fp_p.get("failed", 0)
+        d_fn = fn_p.get("passed", 0) + fn_p.get("failed", 0)
+        overall_by_mode[mode]["post_fpr"] = (
+            fp_p.get("failed", 0) / d_fp) if d_fp > 0 else None
         # 运行态没有漏报基线，不提供回归后漏报率
-        overall_by_mode[mode]["post_fnr"] = None if mode == "runtime" else post_fnr
+        overall_by_mode[mode]["post_fnr"] = (
+            None if mode == "runtime"
+            else ((fn_p.get("failed", 0) / d_fn) if d_fn > 0 else None))
 
     # 3. agent 明细：按 eval_mode 分组（runtime/dev/unknown）
     agent_fpr_stats = _aggregate_agent_fpr(summaries)  # {mode: {agent: {tp, fp, fn}}}
@@ -740,9 +791,29 @@ def get_dashboard_overview():
             })
         return out
 
+    agg_agent_by_mode = agg.get("agent_detail_by_mode") or {}
     for mode in ("runtime", "dev", "unknown"):
         stats = agent_fpr_stats.get(mode, {}) or {}
         agent_detail_by_mode[mode] = _build_agent_detail(stats)
+        # 合并 DTS 回归计数：问题单按 agent_type 拆分（逗号多值），
+        # 与评测侧的 agent 统计对齐后填充 reg_passed/reg_failed/post_fpr。
+        reg_map = {
+            a.get("agent"): a
+            for a in (agg_agent_by_mode.get(mode) or [])
+            if a.get("agent")
+        }
+        for row in agent_detail_by_mode[mode]:
+            reg = reg_map.get(row["agent"])
+            if not reg:
+                continue
+            # issues 同样来自 DTS 问题单统计，不再写死 0
+            row["issues"] = int(reg.get("issues") or 0)
+            rp = int(reg.get("reg_passed") or 0)
+            rf = int(reg.get("reg_failed") or 0)
+            row["reg_passed"] = rp
+            row["reg_failed"] = rf
+            denom = rp + rf
+            row["post_fpr"] = (rf / denom) if denom > 0 else None
 
     now_cst = datetime.now(timezone(timedelta(hours=8)))
     try:
