@@ -136,12 +136,12 @@ async function renderHome(){
     +renderKPICard('漏报',((dtsStats.by_case_type||{}).FN||0),'○','linear-gradient(135deg,#d97706,#f59e0b)')
     +'</div>'
     +'<div class="kpi-grid kpi-6">'
-    +renderKPICard('运行态·测评项目误报率',fmtPct(rtOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)')
-    +renderKPICard('运行态·回归后误报率',fmtPct(rtOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)')
-    +renderKPICard('开发态·测评项目误报率',fmtPct(devOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)')
-    +renderKPICard('开发态·测评项目漏报率',fmtPct(devOverall.total_fnr),'○','linear-gradient(135deg,#d97706,#f59e0b)')
-    +renderKPICard('开发态·回归后误报率',fmtPct(devOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)')
-    +renderKPICard('开发态·回归后漏报率',fmtPct(devOverall.post_fnr),'✗','linear-gradient(135deg,#d97706,#f59e0b)')
+    +renderKPICard('运行态·测评项目误报率',fmtPct(rtOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)',kpiSub(rtOverall.fp,(rtOverall.tp||0)+(rtOverall.fp||0),'误报'))
+    +renderKPICard('运行态·回归后误报率',fmtPct(rtOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',kpiSub(rtOverall.post_fp_failed,(rtOverall.post_fp_failed||0)+(rtOverall.post_fp_passed||0),'未消除'))
+    +renderKPICard('开发态·测评项目误报率',fmtPct(devOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)',kpiSub(devOverall.fp,(devOverall.tp||0)+(devOverall.fp||0),'误报'))
+    +renderKPICard('开发态·测评项目漏报率',fmtPct(devOverall.total_fnr),'○','linear-gradient(135deg,#d97706,#f59e0b)',kpiSub(devOverall.fn,(devOverall.tp||0)+(devOverall.fn||0),'漏报'))
+    +renderKPICard('开发态·回归后误报率',fmtPct(devOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',kpiSub(devOverall.post_fp_failed,(devOverall.post_fp_failed||0)+(devOverall.post_fp_passed||0),'未消除'))
+    +renderKPICard('开发态·回归后漏报率',fmtPct(devOverall.post_fnr),'✗','linear-gradient(135deg,#d97706,#f59e0b)',kpiSub(devOverall.post_fn_failed,(devOverall.post_fn_failed||0)+(devOverall.post_fn_passed||0),'未消除'))
     +'</div>'
 
     +renderAnnotationAnalysis(dash.annotation_analysis||{})
@@ -199,10 +199,19 @@ function renderAnnotationAnalysis(a){
   return annotationCard('人工确认分析',a);
 }
 
-function renderKPICard(label,value,icon,gradient){
+// 比率卡分子分项：分母为 0 时显示“暂无数据”，否则“动词 分子/分母”
+function kpiSub(num,den,verb){
+  verb=verb||'误报';
+  var n=Number(num)||0, d=Number(den)||0;
+  if(d<=0) return '暂无数据';
+  return verb+' '+n+'/'+d;
+}
+
+function renderKPICard(label,value,icon,gradient,sub){
   return '<div class="kpi-card" style="--kpi-gradient:'+gradient+'">'
     +'<div class="kpi-label"><span class="kpi-icon">'+icon+'</span>'+label+'</div>'
     +'<div class="kpi-value" style="--kpi-gradient:'+gradient+'">'+value+'</div>'
+    +(sub?'<div style="font-size:12px;color:var(--sub);margin-top:2px">'+sub+'</div>':'')
     +'</div>';
 }
 

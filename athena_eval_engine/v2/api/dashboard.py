@@ -761,6 +761,11 @@ def get_dashboard_overview():
         overall_by_mode[mode]["post_fnr"] = (
             None if mode == "runtime"
             else ((fn_p.get("failed", 0) / d_fn) if d_fn > 0 else None))
+        # 分子分项：比率必须能对出分子/分母，避免 0.0% 被误读为无数据
+        overall_by_mode[mode]["post_fp_passed"] = int(fp_p.get("passed", 0))
+        overall_by_mode[mode]["post_fp_failed"] = int(fp_p.get("failed", 0))
+        overall_by_mode[mode]["post_fn_passed"] = int(fn_p.get("passed", 0))
+        overall_by_mode[mode]["post_fn_failed"] = int(fn_p.get("failed", 0))
 
     # 3. agent 明细：按 eval_mode 分组（runtime/dev/unknown）
     agent_fpr_stats = _aggregate_agent_fpr(summaries)  # {mode: {agent: {tp, fp, fn}}}
