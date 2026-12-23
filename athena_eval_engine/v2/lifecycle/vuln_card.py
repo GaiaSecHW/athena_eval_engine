@@ -24,7 +24,7 @@ from ..infra import llm as llm_mod
 from ..infra.db_utils import db_query
 from ..infra.log_util import log
 
-_PROMPT_VERSION = "v2"
+_PROMPT_VERSION = "v3"
 _FIELDS = ("location", "entry", "root_cause", "trigger", "impact")
 _UNKNOWN = "未确认"
 
@@ -39,6 +39,9 @@ _PROMPT_SYSTEM = """你是漏洞结构化抽取器。只根据给定材料抽取
   "impact": "<危害与影响半径>"
 }
 
+location / entry / root_cause 允许多值：材料中明确列出多个漏洞点、多个入口
+或多条数据流时，必须全部列出，用分号「;」分隔，不得只选其一。
+
 规则：
 1. 同一个漏洞即使材料详略不同、来源不同，抽出的五要素语义必须一致；
    详略差异只应影响字段是否“未确认”，不应改变位置和根因的结论。
@@ -47,7 +50,8 @@ _PROMPT_SYSTEM = """你是漏洞结构化抽取器。只根据给定材料抽取
 3. 根因必须写成「可控输入 → 缺失/错误的校验 → 危险操作」的数据流，
    不要复述标题、现象或漏洞类型（如“存在 SQL 注入”不是根因）。
 4. 入口/触发/后果只写材料能支撑的实际内容；缺失写“未确认”，不要猜测。
-5. 不要因为材料更长就添加材料里没有的攻击链、影响范围或触发条件。
+5. 不要添加材料里没有的攻击链、影响范围或触发条件；但材料中明确列出的
+   多个入口、多个漏洞点或多条数据流必须全部保留，不得省略其中任何一项。
 6. 只输出 JSON，不要 Markdown、解释或多余文字。"""
 
 
