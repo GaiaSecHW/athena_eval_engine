@@ -137,11 +137,11 @@ async function renderHome(){
     +'</div>'
     +'<div class="kpi-grid kpi-6">'
     +renderKPICard('运行态·测评项目误报率',fmtPct(rtOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)',kpiSub(rtOverall.fp,(rtOverall.tp||0)+(rtOverall.fp||0),'误报'))
-    +renderKPICard('运行态·回归后误报率',fmtPct(rtOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',kpiSub(rtOverall.post_fp_failed,(rtOverall.post_fp_failed||0)+(rtOverall.post_fp_passed||0),'未消除'))
+    +renderKPICard('运行态·修复后误报率',fmtPct(rtOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',postRateSub(rtOverall,'fp'))
     +renderKPICard('开发态·测评项目误报率',fmtPct(devOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)',kpiSub(devOverall.fp,(devOverall.tp||0)+(devOverall.fp||0),'误报'))
     +renderKPICard('开发态·测评项目漏报率',fmtPct(devOverall.total_fnr),'○','linear-gradient(135deg,#d97706,#f59e0b)',kpiSub(devOverall.fn,(devOverall.tp||0)+(devOverall.fn||0),'漏报'))
-    +renderKPICard('开发态·回归后误报率',fmtPct(devOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',kpiSub(devOverall.post_fp_failed,(devOverall.post_fp_failed||0)+(devOverall.post_fp_passed||0),'未消除'))
-    +renderKPICard('开发态·回归后漏报率',fmtPct(devOverall.post_fnr),'✗','linear-gradient(135deg,#d97706,#f59e0b)',kpiSub(devOverall.post_fn_failed,(devOverall.post_fn_failed||0)+(devOverall.post_fn_passed||0),'未消除'))
+    +renderKPICard('开发态·修复后误报率',fmtPct(devOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',postRateSub(devOverall,'fp'))
+    +renderKPICard('开发态·修复后漏报率',fmtPct(devOverall.post_fnr),'✗','linear-gradient(135deg,#d97706,#f59e0b)',postRateSub(devOverall,'fn'))
     +'</div>'
 
     +renderAnnotationAnalysis(dash.annotation_analysis||{})
@@ -205,6 +205,18 @@ function kpiSub(num,den,verb){
   var n=Number(num)||0, d=Number(den)||0;
   if(d<=0) return '暂无数据';
   return verb+' '+n+'/'+d;
+}
+
+// 修复后比率卡分子分项：剩余误报(漏报)/分母 · 已消减数；分母 0 显示“暂无数据”
+function postRateSub(o,kind){
+  var total=Number(o['post_'+kind+'_total'])||0;
+  var e=Number(o['post_'+kind+'_eliminated'])||0;
+  var rem=Number(o['post_'+kind+'_remaining']);
+  if(rem!==rem||rem===null||rem===undefined) rem=total-e;
+  var tp=Number(o.tp)||0;
+  var den=tp+total-e;
+  if(den<=0) return '暂无数据';
+  return (kind==='fp'?'误报':'漏报')+' '+rem+'/'+den+' · 已消减 '+e;
 }
 
 function renderKPICard(label,value,icon,gradient,sub){
@@ -289,7 +301,7 @@ function renderAgentDetail(detail, mode){
   var head='<th>Agent</th><th>case数</th><th>正确</th><th>误报</th>'
     +(isRuntime?'':'<th>漏报</th>')+'<th>误报率</th>'
     +(isRuntime?'':'<th>漏报率</th>')
-    +'<th>回归通过</th><th>回归不通过</th><th>回归后误报率</th>';
+    +'<th>回归通过</th><th>回归不通过</th><th title="该 agent 的 FP 问题单回归后仍未消除的比例 failed/(passed+failed)">回归未消除率</th>';
   var totalFnCell=isRuntime?'':'<td class="num">'+sumFn+'</td>';
   var totalFnrCell=isRuntime?'':'<td class="num">'+totFnr+'</td>';
   return '<div class="matrix-card"><div class="section-title">'+titleText+'<span class="section-badge">'+(sumTp+sumFp+sumFn)+' case</span></div>'

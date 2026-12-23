@@ -640,6 +640,28 @@ def _query_dts_aggregate() -> dict:
                 elif status == "failed":
                     b["failed"] += cnt
 
+        # 3b. 误报/漏报“已消减”数：回归关单（passed，误报已消除）与
+        #     无回归关单（no_regression，未回归即关闭）都算修复消减，
+        #     按 case 去重（同一 case 跨评测只算一次）。
+        cur.execute(
+            "SELECT COALESCE(es.eval_mode, 'unknown') AS m, d.case_type, "
+            "       COUNT(DISTINCT d.case_id) "
+            "FROM dts_issue d "
+            "LEFT JOIN evaluation_summary es "
+            "  ON es.evaluation_id = d.evaluation_id "
+            "WHERE d.status IN ('passed', 'no_regression') "
+            "GROUP BY m, d.case_type"
+        )
+        eliminated: dict = {}
+        eliminated_by_mode: dict[str, dict] = {
+            mode: {} for mode in ("runtime", "dev", "unknown")}
+        for mode, case_type, cnt in cur.fetchall():
+            mode = mode if mode in eliminated_by_mode else "unknown"
+            key = case_type or "FP"
+            eliminated[key] = eliminated.get(key, 0) + int(cnt)
+            eliminated_by_mode[mode][key] = \
+                eliminated_by_mode[mode].get(key, 0) + int(cnt)
+
         # 4. 全局统计（复用 get_dts_stats 口径）
         cur.execute("SELECT status, COUNT(*) FROM dts_issue GROUP BY status")
         by_status = {r[0]: r[1] for r in cur.fetchall()}
@@ -669,6 +691,8 @@ def _query_dts_aggregate() -> dict:
             "agent_detail_by_mode": agent_detail_by_mode,
             "post_stats": post,
             "post_stats_by_mode": post_by_mode,
+            "eliminated": eliminated,
+            "eliminated_by_mode": eliminated_by_mode,
             "dts": {
                 "by_status": by_status,
                 "by_cause_code": by_cause,
@@ -737,35 +761,45 @@ def get_dashboard_overview():
     total_fpr = (fp / (tp + fp)) if (tp + fp) > 0 else None
     total_fnr = (fn / (tp + fn)) if (tp + fn) > 0 else None
 
-    # 2. DTS 聚合（回归后误报率/漏报率 + 交叉矩阵 + agent 明细）
+    # 2. DTS 聚合（误报消减 + 交叉矩阵 + agent 明细）
     agg = _query_dts_aggregate()
-    post = agg.get("post_stats") or {}
+    eliminated = agg.get("eliminated") or {}
+    eliminated_by_mode = agg.get("eliminated_by_mode") or {}
 
-    fp_post = post.get("FP", {"passed": 0, "failed": 0})
-    fn_post = post.get("FN", {"passed": 0, "failed": 0})
-    fp_denom = fp_post.get("passed", 0) + fp_post.get("failed", 0)
-    post_fpr = (fp_post.get("failed", 0) / fp_denom) if fp_denom > 0 else None
-    fn_denom = fn_post.get("passed", 0) + fn_post.get("failed", 0)
-    post_fnr = (fn_post.get("failed", 0) / fn_denom) if fn_denom > 0 else None
-    # 按 eval_mode 分别计算回归后误报率/漏报率，不再把全局值广播给所有模式
-    post_by_mode = agg.get("post_stats_by_mode") or {}
+    # 修复后误报率 = 误报消减后的误报率：原始 FP/(TP+FP) 中，
+    # 回归确认已消除（passed）与无回归关单（no_regression）的 FP
+    # 都视为 agent 已修复、不再上报，离开 TP+FP 口径：
+    #   修复后误报率 = (FP - 已消减) / (TP + FP - 已消减)
+    # 漏报同理（FN 已消减 = 漏报已修复）。分母为 0 时 NA。
+    def _post_rates(tp_n: int, fp_n: int, fn_n: int, elim: dict):
+        e_fp = int(elim.get("FP") or 0)
+        e_fn = int(elim.get("FN") or 0)
+        d_fp = tp_n + fp_n - e_fp
+        d_fn = tp_n + fn_n - e_fn
+        p_fpr = ((fp_n - e_fp) / d_fp) if d_fp > 0 and fp_n >= e_fp else None
+        p_fnr = ((fn_n - e_fn) / d_fn) if d_fn > 0 and fn_n >= e_fn else None
+        return p_fpr, p_fnr, e_fp, e_fn
+
+    post_fpr, post_fnr, g_e_fp, g_e_fn = _post_rates(tp, fp, fn, eliminated)
+    # 按 eval_mode 分别计算，不再把全局值广播给所有模式
     for mode in ("runtime", "dev", "unknown"):
-        p = post_by_mode.get(mode) or {}
-        fp_p = p.get("FP") or {"passed": 0, "failed": 0}
-        fn_p = p.get("FN") or {"passed": 0, "failed": 0}
-        d_fp = fp_p.get("passed", 0) + fp_p.get("failed", 0)
-        d_fn = fn_p.get("passed", 0) + fn_p.get("failed", 0)
-        overall_by_mode[mode]["post_fpr"] = (
-            fp_p.get("failed", 0) / d_fp) if d_fp > 0 else None
+        b = reports.get(mode, {}) or {}
+        m_tp = int(b.get("tp", 0))
+        m_fp = int(b.get("fp", 0))
+        m_fn = int(b.get("fn", 0))
+        m_fpr, m_fnr, e_fp, e_fn = _post_rates(
+            m_tp, m_fp, m_fn, eliminated_by_mode.get(mode) or {})
+        overall_by_mode[mode]["post_fpr"] = m_fpr
         # 运行态没有漏报基线，不提供回归后漏报率
         overall_by_mode[mode]["post_fnr"] = (
-            None if mode == "runtime"
-            else ((fn_p.get("failed", 0) / d_fn) if d_fn > 0 else None))
-        # 分子分项：比率必须能对出分子/分母，避免 0.0% 被误读为无数据
-        overall_by_mode[mode]["post_fp_passed"] = int(fp_p.get("passed", 0))
-        overall_by_mode[mode]["post_fp_failed"] = int(fp_p.get("failed", 0))
-        overall_by_mode[mode]["post_fn_passed"] = int(fn_p.get("passed", 0))
-        overall_by_mode[mode]["post_fn_failed"] = int(fn_p.get("failed", 0))
+            None if mode == "runtime" else m_fnr)
+        # 分子分项：原始误报/漏报数、已消除数、剩余数
+        overall_by_mode[mode]["post_fp_total"] = m_fp
+        overall_by_mode[mode]["post_fp_eliminated"] = e_fp
+        overall_by_mode[mode]["post_fp_remaining"] = m_fp - e_fp
+        overall_by_mode[mode]["post_fn_total"] = m_fn
+        overall_by_mode[mode]["post_fn_eliminated"] = e_fn
+        overall_by_mode[mode]["post_fn_remaining"] = m_fn - e_fn
 
     # 3. agent 明细：按 eval_mode 分组（runtime/dev/unknown）
     agent_fpr_stats = _aggregate_agent_fpr(summaries)  # {mode: {agent: {tp, fp, fn}}}
@@ -836,6 +870,12 @@ def get_dashboard_overview():
             "total_fnr": round(total_fnr, 4) if total_fnr is not None else None,
             "post_fpr": post_fpr,
             "post_fnr": post_fnr,
+            "post_fp_total": int(fp),
+            "post_fp_eliminated": g_e_fp,
+            "post_fp_remaining": int(fp) - g_e_fp,
+            "post_fn_total": int(fn),
+            "post_fn_eliminated": g_e_fn,
+            "post_fn_remaining": int(fn) - g_e_fn,
             "tp": tp,
             "fp": fp,
             "fn": fn,
