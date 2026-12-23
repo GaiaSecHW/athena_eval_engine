@@ -547,8 +547,8 @@ def _query_dts_aggregate() -> dict:
         {
             "cause_agent_matrix": {"A": {"turing": N, ...}, ...},
             "agent_detail": [
-                {"agent": str, "issues": N, "fp": N, "fn": N,
-                 "reg_passed": N, "reg_failed": N},
+                {"agent": str, "issues": N, "passed": N,
+                 "no_regression": N, "unattributable": N, "pending": N},
             ],
             "agent_detail_by_mode": {"runtime": [...], "dev": [...],
                                      "unknown": [...]},
@@ -589,20 +589,26 @@ def _query_dts_aggregate() -> dict:
         agent_agg_by_mode: dict[str, dict] = {
             "runtime": {}, "dev": {}, "unknown": {}}
 
-        def _add_agent(bucket_map: dict, at: str, case_type: str,
-                       status: str, cnt: int) -> None:
+        # 问题修复率口径（与周期报告 _fix_rate_snapshot 一致）：
+        # 已关闭(修复)=passed/no_regression/unattributable；
+        # 待修复=open/failed；invalid/not_issue 不占问题数量（不入分母）。
+        def _add_agent(bucket_map: dict, at: str, status: str,
+                       cnt: int) -> None:
+            if status not in ("passed", "no_regression", "unattributable",
+                              "open", "failed"):
+                return
             a = bucket_map.setdefault(
-                at, {"issues": 0, "fp": 0, "fn": 0,
-                     "reg_passed": 0, "reg_failed": 0})
+                at, {"issues": 0, "passed": 0, "no_regression": 0,
+                     "unattributable": 0, "pending": 0})
             a["issues"] += cnt
-            if case_type == "FP":
-                a["fp"] += cnt
-            elif case_type == "FN":
-                a["fn"] += cnt
             if status == "passed":
-                a["reg_passed"] += cnt
-            elif status == "failed":
-                a["reg_failed"] += cnt
+                a["passed"] += cnt
+            elif status == "no_regression":
+                a["no_regression"] += cnt
+            elif status == "unattributable":
+                a["unattributable"] += cnt
+            else:
+                a["pending"] += cnt
 
         for mode, agents, case_type, status, cnt in cur.fetchall():
             if not agents:
@@ -612,8 +618,8 @@ def _query_dts_aggregate() -> dict:
                 at = at.strip()
                 if not at:
                     continue
-                _add_agent(agent_agg, at, case_type, status, cnt)
-                _add_agent(agent_agg_by_mode[mode], at, case_type, status, cnt)
+                _add_agent(agent_agg, at, status, cnt)
+                _add_agent(agent_agg_by_mode[mode], at, status, cnt)
 
         # 3. 回归验证统计：全局 + 按 eval_mode
         cur.execute(
@@ -662,6 +668,31 @@ def _query_dts_aggregate() -> dict:
             eliminated_by_mode[mode][key] = \
                 eliminated_by_mode[mode].get(key, 0) + int(cnt)
 
+        # 3b-2. agent 级消减（agent_type 拆分，供 agent 级修复后误报率）：
+        #       多 agent 单会在各 agent 名下各计一次（近似归因）。
+        cur.execute(
+            "SELECT COALESCE(es.eval_mode, 'unknown') AS m, d.agent_type, "
+            "       d.case_type, COUNT(DISTINCT d.case_id) "
+            "FROM dts_issue d "
+            "LEFT JOIN evaluation_summary es "
+            "  ON es.evaluation_id = d.evaluation_id "
+            "WHERE d.status IN ('passed', 'no_regression') "
+            "GROUP BY m, d.agent_type, d.case_type"
+        )
+        elim_by_agent_by_mode: dict[str, dict[str, dict]] = {
+            mode: {} for mode in ("runtime", "dev", "unknown")}
+        for mode, agents, case_type, cnt in cur.fetchall():
+            if not agents:
+                continue
+            mode = mode if mode in elim_by_agent_by_mode else "unknown"
+            key = case_type or "FP"
+            for at in str(agents).split(","):
+                at = at.strip()
+                if not at:
+                    continue
+                bucket = elim_by_agent_by_mode[mode].setdefault(at, {})
+                bucket[key] = bucket.get(key, 0) + int(cnt)
+
         # 4. 全局统计（复用 get_dts_stats 口径）
         cur.execute("SELECT status, COUNT(*) FROM dts_issue GROUP BY status")
         by_status = {r[0]: r[1] for r in cur.fetchall()}
@@ -693,6 +724,7 @@ def _query_dts_aggregate() -> dict:
             "post_stats_by_mode": post_by_mode,
             "eliminated": eliminated,
             "eliminated_by_mode": eliminated_by_mode,
+            "eliminated_by_agent_by_mode": elim_by_agent_by_mode,
             "dts": {
                 "by_status": by_status,
                 "by_cause_code": by_cause,
@@ -801,58 +833,47 @@ def get_dashboard_overview():
         overall_by_mode[mode]["post_fn_eliminated"] = e_fn
         overall_by_mode[mode]["post_fn_remaining"] = m_fn - e_fn
 
-    # 3. agent 明细：按 eval_mode 分组（runtime/dev/unknown）
-    agent_fpr_stats = _aggregate_agent_fpr(summaries)  # {mode: {agent: {tp, fp, fn}}}
-    agent_detail_by_mode: dict[str, list] = {
-        "runtime": [], "dev": [], "unknown": [],
-    }
-
-    def _build_agent_detail(stats: dict) -> list:
-        """从 agent 统计构建明细列表（含 fpr/fnr）。"""
-        out = []
-        for agent, st in sorted(stats.items()):
-            tp, fp, fn = st.get("tp", 0), st.get("fp", 0), st.get("fn", 0)
-            denom = tp + fp
-            a_fpr = (fp / denom) if denom > 0 else None
-            fnr_denom = tp + fn
-            a_fnr = (fn / fnr_denom) if fnr_denom > 0 else None
-            out.append({
-                "agent": agent,
-                "issues": 0,
-                "fp": fp,
-                "tp": tp,
-                "fn": fn,
-                "fpr": round(a_fpr, 4) if a_fpr is not None else None,
-                "fnr": round(a_fnr, 4) if a_fnr is not None else None,
-                "reg_passed": 0,
-                "reg_failed": 0,
-                "post_fpr": None,
-            })
-        return out
-
+    # 3. agent 明细：误报率 + 修复后误报率（评测 case 口径）+ 问题修复
+    #    明细（DTS 问题单口径，按 agent_type 拆分，一单可计入多个 agent，
+    #    invalid/not_issue 不占数量）。两套归因不同，NA 表示该 agent
+    #    无对应口径数据。
     agg_agent_by_mode = agg.get("agent_detail_by_mode") or {}
+    elim_agent_by_mode = agg.get("eliminated_by_agent_by_mode") or {}
+    agent_fpr_stats = _aggregate_agent_fpr(summaries)
+    agent_detail_by_mode: dict[str, list] = {}
     for mode in ("runtime", "dev", "unknown"):
-        stats = agent_fpr_stats.get(mode, {}) or {}
-        agent_detail_by_mode[mode] = _build_agent_detail(stats)
-        # 合并 DTS 回归计数：问题单按 agent_type 拆分（逗号多值），
-        # 与评测侧的 agent 统计对齐后填充 reg_passed/reg_failed/post_fpr。
-        reg_map = {
-            a.get("agent"): a
-            for a in (agg_agent_by_mode.get(mode) or [])
-            if a.get("agent")
-        }
-        for row in agent_detail_by_mode[mode]:
-            reg = reg_map.get(row["agent"])
-            if not reg:
-                continue
-            # issues 同样来自 DTS 问题单统计，不再写死 0
-            row["issues"] = int(reg.get("issues") or 0)
-            rp = int(reg.get("reg_passed") or 0)
-            rf = int(reg.get("reg_failed") or 0)
-            row["reg_passed"] = rp
-            row["reg_failed"] = rf
-            denom = rp + rf
-            row["post_fpr"] = (rf / denom) if denom > 0 else None
+        eval_stats = agent_fpr_stats.get(mode, {}) or {}
+        elim_agent = elim_agent_by_mode.get(mode) or {}
+        rows = []
+        for r in (agg_agent_by_mode.get(mode) or []):
+            agent = r.get("agent")
+            total = int(r.get("issues") or 0)
+            fixed = (int(r.get("passed") or 0)
+                     + int(r.get("no_regression") or 0)
+                     + int(r.get("unattributable") or 0))
+            st = eval_stats.get(agent) or {}
+            tp = int(st.get("tp", 0) or 0)
+            fp = int(st.get("fp", 0) or 0)
+            e_fp = int((elim_agent.get(agent) or {}).get("FP") or 0)
+            denom = tp + fp
+            d_post = denom - e_fp
+            rows.append({
+                "agent": agent,
+                "issues": total,
+                "passed": int(r.get("passed") or 0),
+                "no_regression": int(r.get("no_regression") or 0),
+                "unattributable": int(r.get("unattributable") or 0),
+                "pending": int(r.get("pending") or 0),
+                "fix_rate": (fixed / total) if total > 0 else None,
+                "tp": tp,
+                "fp": fp,
+                "fpr": (fp / denom) if denom > 0 else None,
+                "post_fp_eliminated": e_fp,
+                "post_fpr": ((fp - e_fp) / d_post)
+                if (d_post > 0 and fp >= e_fp) else None,
+            })
+        agent_detail_by_mode[mode] = sorted(
+            rows, key=lambda x: -x["issues"])
 
     now_cst = datetime.now(timezone(timedelta(hours=8)))
     try:

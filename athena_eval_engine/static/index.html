@@ -271,43 +271,41 @@ function renderBreakpointMatrix(matrix, title){
 function renderAgentDetail(detail, mode){
   if(!detail||!detail.length)return '';
   var agentLabels=AGENT_LABELS;
-  var isRuntime=(mode==='runtime');
-  function pctClass(v){if(v===null||v===undefined)return 'pct-na';return v>0.5?'pct-bad':(v>0.2?'pct-warn':'pct-good');}
-  var rows=detail.map(function(a){
-    var fprTxt=a.fpr===null||a.fpr===undefined?'<span class="pct-na">NA</span>':'<span class="'+pctClass(a.fpr)+'">'+(a.fpr*100).toFixed(1)+'%</span>';
-    var fnrTxt=a.fnr===null||a.fnr===undefined?'<span class="pct-na">NA</span>':'<span class="'+pctClass(a.fnr)+'">'+(a.fnr*100).toFixed(1)+'%</span>';
-    var postTxt=a.post_fpr===null||a.post_fpr===undefined?'<span class="pct-na">NA</span>':'<span class="'+pctClass(a.post_fpr)+'">'+(a.post_fpr*100).toFixed(1)+'%</span>';
-    var caseCnt=(a.tp||0)+(a.fp||0)+(isRuntime?0:(a.fn||0));
-    return '<tr><td>'+(agentLabels[a.agent]||a.agent)+'</td>'
-      +'<td class="num">'+caseCnt+'</td>'
-      +'<td class="num" style="color:var(--green)">'+(a.tp||0)+'</td>'
-      +'<td class="num" style="color:var(--red)">'+(a.fp||0)+'</td>'
-      +(isRuntime?'':'<td class="num" style="color:var(--amber)">'+(a.fn||0)+'</td>')
-      +'<td class="num">'+fprTxt+'</td>'
-      +(isRuntime?'':'<td class="num">'+fnrTxt+'</td>')
-      +'<td class="num">'+(a.reg_passed||0)+'</td><td class="num">'+(a.reg_failed||0)+'</td>'
-      +'<td class="num">'+postTxt+'</td></tr>';
-  }).join('');
-  var sumTp=detail.reduce(function(s,a){return s+(a.tp||0);},0);
-  var sumFp=detail.reduce(function(s,a){return s+(a.fp||0);},0);
-  var sumFn=isRuntime?0:detail.reduce(function(s,a){return s+(a.fn||0);},0);
-  var sumRp=detail.reduce(function(s,a){return s+(a.reg_passed||0);},0);
-  var sumRf=detail.reduce(function(s,a){return s+(a.reg_failed||0);},0);
-  var totFpr=(sumTp+sumFp)>0?((sumFp/(sumTp+sumFp))*100).toFixed(1)+'%':'NA';
-  var totFnr=(sumTp+sumFn)>0?((sumFn/(sumTp+sumFn))*100).toFixed(1)+'%':'NA';
-  var totPost=(sumRp+sumRf)>0?((sumRf/(sumRp+sumRf))*100).toFixed(1)+'%':'NA';
   var modeLabel=(mode==='dev')?'开发态':'运行态';
-  var titleText=isRuntime?'Agent 误报率明细（运行态）':'Agent 误报/漏报率明细（开发态）';
-  var head='<th>Agent</th><th>case数</th><th>正确</th><th>误报</th>'
-    +(isRuntime?'':'<th>漏报</th>')+'<th>误报率</th>'
-    +(isRuntime?'':'<th>漏报率</th>')
-    +'<th>回归通过</th><th>回归不通过</th><th title="该 agent 的 FP 问题单回归后仍未消除的比例 failed/(passed+failed)">回归未消除率</th>';
-  var totalFnCell=isRuntime?'':'<td class="num">'+sumFn+'</td>';
-  var totalFnrCell=isRuntime?'':'<td class="num">'+totFnr+'</td>';
-  return '<div class="matrix-card"><div class="section-title">'+titleText+'<span class="section-badge">'+(sumTp+sumFp+sumFn)+' case</span></div>'
+  // 误报率：越高越差；修复率：越高越好
+  function pctClass(v){if(v===null||v===undefined)return 'pct-na';return v>0.5?'pct-bad':(v>0.2?'pct-warn':'pct-good');}
+  function fixClass(v){if(v===null||v===undefined)return 'pct-na';return v>=0.8?'pct-good':(v>=0.5?'pct-warn':'pct-bad');}
+  function pct(v,cls){return (v===null||v===undefined)?'<span class="pct-na">NA</span>':'<span class="'+cls(v)+'">'+(v*100).toFixed(1)+'%</span>';}
+  var rows=detail.map(function(a){
+    return '<tr><td>'+(agentLabels[a.agent]||a.agent)+'</td>'
+      +'<td class="num">'+pct(a.fpr,pctClass)+'</td>'
+      +'<td class="num">'+pct(a.post_fpr,pctClass)+'</td>'
+      +'<td class="num">'+(a.issues||0)+'</td>'
+      +'<td class="num" style="color:var(--green)">'+(a.passed||0)+'</td>'
+      +'<td class="num" style="color:var(--green)">'+(a.no_regression||0)+'</td>'
+      +'<td class="num" style="color:var(--amber)">'+(a.unattributable||0)+'</td>'
+      +'<td class="num" style="color:var(--red)">'+(a.pending||0)+'</td>'
+      +'<td class="num">'+pct(a.fix_rate,fixClass)+'</td></tr>';
+  }).join('');
+  var sum=function(k){return detail.reduce(function(s,a){return s+(a[k]||0);},0);};
+  var sumI=sum('issues'),sumP=sum('passed'),sumN=sum('no_regression'),sumU=sum('unattributable'),sumW=sum('pending');
+  var sumTp=sum('tp'),sumFp=sum('fp'),sumE=sum('post_fp_eliminated');
+  var fixed=sumP+sumN+sumU;
+  var totFpr=(sumTp+sumFp)>0?((sumFp/(sumTp+sumFp))*100).toFixed(1)+'%':'NA';
+  var totPost=(sumTp+sumFp-sumE)>0?(((sumFp-sumE)/(sumTp+sumFp-sumE))*100).toFixed(1)+'%':'NA';
+  var totFr=sumI>0?((fixed/sumI)*100).toFixed(1)+'%':'NA';
+  var titleText='Agent 误报与修复明细（'+modeLabel+'）';
+  var head='<th>Agent</th>'
+    +'<th title="评测 case 口径：FP/(TP+FP)">误报率</th>'
+    +'<th title="评测 case 口径：(FP-已消减)/(TP+FP-已消减)；已消减=该 agent 名下回归通过+无回归关单的 FP case（去重）">修复后误报率</th>'
+    +'<th>问题单数</th><th>回归通过</th><th>无回归关单</th><th>无法归因</th><th>待修复</th>'
+    +'<th title="（回归通过+无回归关单+无法归因）/问题单数，与周期报告口径一致">修复率</th>';
+  return '<div class="matrix-card"><div class="section-title">'+titleText+'<span class="section-badge">'+sumI+' 问题单</span></div>'
     +'<table class="matrix-table agent-table"><thead><tr>'+head+'</tr></thead><tbody>'+rows
-    +'<tr class="total-row"><td>合计</td><td class="num">'+(sumTp+sumFp+sumFn)+'</td><td class="num">'+sumTp+'</td><td class="num">'+sumFp+'</td>'+totalFnCell+'<td class="num">'+totFpr+'</td>'+totalFnrCell+'<td class="num">'+sumRp+'</td><td class="num">'+sumRf+'</td><td class="num">'+totPost+'</td></tr>'
-    +'</tbody></table></div>';
+    +'<tr class="total-row"><td>合计</td><td class="num">'+totFpr+'</td><td class="num">'+totPost+'</td><td class="num">'+sumI+'</td><td class="num">'+sumP+'</td><td class="num">'+sumN+'</td><td class="num">'+sumU+'</td><td class="num">'+sumW+'</td><td class="num">'+totFr+'</td></tr>'
+    +'</tbody></table>'
+    +'<div style="font-size:12px;color:var(--sub);margin-top:8px">误报率/修复后误报率为评测 case 口径（按产出 agent 归因）；问题单列为 DTS 口径（按 agent_type 拆分，一单可计入多个 agent）；两套归因不同，NA 表示该 agent 无该口径数据；invalid/not_issue 不计。</div>'
+    +'</div>';
 }
 
 async function refreshDashboard(){
