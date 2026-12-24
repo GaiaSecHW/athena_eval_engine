@@ -447,37 +447,70 @@ def _aggregate_reports(summaries: dict[str, dict]) -> dict:
     return grouped
 
 
-def _aggregate_agent_fpr(summaries: dict[str, dict]) -> dict:
-    """按 eval_mode 汇总各 agent 的 TP/FP/FN（来自 evaluation_summary）。
+# Agent 归并映射：同一产品线的多个 agent 合并统计
+# （Turing 家族 = turing + ai4web_* + ai4apk + ai4red + ai4app_*；
+#   Argo 家族 = argo + argo-flash；Dataflow 含 KG-Source 扫描；
+#   SecMate 含 SecMate Scan）
+_AGENT_GROUP_MAP = {
+    "ai4web_deep": "turing",
+    "ai4web_fast": "turing",
+    "ai4web_third": "turing",
+    "ai4apk": "turing",
+    "ai4red": "turing",
+    "ai4app_deep": "turing",
+    "ai4app_fast": "turing",
+    "argo-flash": "argo",
+    "kg_source_vuln_scan_e2e": "dataflow",
+    "secmate_scan": "secmate",
+}
 
-    口径：agent 误报率 = FP / (TP + FP)、漏报率 = FN / (TP + FN)。
 
-    Returns:
-        {
-            "runtime": {"turing": {"tp": N, "fp": N, "fn": N}, ...},
-            "dev": {...},
-            "unknown": {...},
-        }
+def _platform_stats_by_agent() -> dict[str, dict]:
+    """平台各 agent 的人工确认统计（平台口径，不分评测模式）。
+
+    恒等式：人工确认问题数 = 确认漏洞 + 确认非误报 + 确认误报
+    （未确认的上报不计入）。
+    数据源：project_task_summary（平台源）+ his_task_summary（HIS 源）。
     """
-    grouped: dict[str, dict[str, dict]] = {
-        "runtime": {}, "dev": {}, "unknown": {},
-    }
+    def _do(cur):
+        out: dict[str, dict] = {}
 
-    for s in summaries.values():
-        mode = s.get("eval_mode") or "unknown"
-        for agent, st in (s.get("agent_outcomes") or {}).items():
-            if not isinstance(st, dict):
-                continue
-            tp = st.get("tp", 0) or 0
-            fp = st.get("fp", 0) or 0
-            # 运行态没有漏报基线：不统计 FN
-            fn = 0 if mode == "runtime" else (st.get("fn", 0) or 0)
-            bucket = grouped.setdefault(mode, {})
-            a = bucket.setdefault(agent, {"tp": 0, "fp": 0, "fn": 0})
-            a["tp"] += tp
-            a["fp"] += fp
-            a["fn"] += fn
-    return grouped
+        def _add(at, cv, cnf, cfp):
+            at = _AGENT_GROUP_MAP.get(str(at), str(at))
+            a = out.setdefault(str(at), {
+                "confirmed_vulnerable": 0,
+                "confirmed_not_vulnerable": 0, "confirmed_fp": 0})
+            a["confirmed_vulnerable"] += int(cv or 0)
+            a["confirmed_not_vulnerable"] += int(cnf or 0)
+            a["confirmed_fp"] += int(cfp or 0)
+
+        cur.execute(
+            "SELECT agent_type, SUM(confirmed_vulnerable), "
+            "SUM(confirmed_not_vulnerable), SUM(confirmed_fp) "
+            "FROM project_task_summary "
+            "WHERE agent_type IS NOT NULL AND agent_type != '' "
+            "GROUP BY agent_type")
+        for row in cur.fetchall():
+            _add(*row)
+        cur.execute(
+            "SELECT task_type, SUM(confirmed_vulnerable), "
+            "SUM(confirmed_not_vulnerable), SUM(confirmed_fp) "
+            "FROM his_task_summary "
+            "WHERE task_type IS NOT NULL AND task_type != '' "
+            "GROUP BY task_type")
+        for row in cur.fetchall():
+            _add(*row)
+        for a in out.values():
+            a["confirmed_total"] = (a["confirmed_vulnerable"]
+                                     + a["confirmed_not_vulnerable"]
+                                     + a["confirmed_fp"])
+        return out
+
+    try:
+        return _db_query(_do) or {}
+    except Exception as e:
+        log("DASHBOARD", f"平台 agent 统计查询失败: {e}")
+        return {}
 
 
 def _aggregate_annotation_for(summaries: dict[str, dict]) -> dict:
@@ -618,6 +651,7 @@ def _query_dts_aggregate() -> dict:
                 at = at.strip()
                 if not at:
                     continue
+                at = _AGENT_GROUP_MAP.get(at, at)
                 _add_agent(agent_agg, at, status, cnt)
                 _add_agent(agent_agg_by_mode[mode], at, status, cnt)
 
@@ -668,31 +702,6 @@ def _query_dts_aggregate() -> dict:
             eliminated_by_mode[mode][key] = \
                 eliminated_by_mode[mode].get(key, 0) + int(cnt)
 
-        # 3b-2. agent 级消减（agent_type 拆分，供 agent 级修复后误报率）：
-        #       多 agent 单会在各 agent 名下各计一次（近似归因）。
-        cur.execute(
-            "SELECT COALESCE(es.eval_mode, 'unknown') AS m, d.agent_type, "
-            "       d.case_type, COUNT(DISTINCT d.case_id) "
-            "FROM dts_issue d "
-            "LEFT JOIN evaluation_summary es "
-            "  ON es.evaluation_id = d.evaluation_id "
-            "WHERE d.status IN ('passed', 'no_regression') "
-            "GROUP BY m, d.agent_type, d.case_type"
-        )
-        elim_by_agent_by_mode: dict[str, dict[str, dict]] = {
-            mode: {} for mode in ("runtime", "dev", "unknown")}
-        for mode, agents, case_type, cnt in cur.fetchall():
-            if not agents:
-                continue
-            mode = mode if mode in elim_by_agent_by_mode else "unknown"
-            key = case_type or "FP"
-            for at in str(agents).split(","):
-                at = at.strip()
-                if not at:
-                    continue
-                bucket = elim_by_agent_by_mode[mode].setdefault(at, {})
-                bucket[key] = bucket.get(key, 0) + int(cnt)
-
         # 4. 全局统计（复用 get_dts_stats 口径）
         cur.execute("SELECT status, COUNT(*) FROM dts_issue GROUP BY status")
         by_status = {r[0]: r[1] for r in cur.fetchall()}
@@ -724,7 +733,6 @@ def _query_dts_aggregate() -> dict:
             "post_stats_by_mode": post_by_mode,
             "eliminated": eliminated,
             "eliminated_by_mode": eliminated_by_mode,
-            "eliminated_by_agent_by_mode": elim_by_agent_by_mode,
             "dts": {
                 "by_status": by_status,
                 "by_cause_code": by_cause,
@@ -833,51 +841,66 @@ def get_dashboard_overview():
         overall_by_mode[mode]["post_fn_eliminated"] = e_fn
         overall_by_mode[mode]["post_fn_remaining"] = m_fn - e_fn
 
-    # 3. agent 明细：误报率 + 修复后误报率（评测 case 口径）+ 问题修复
-    #    明细（DTS 问题单口径，按 agent_type 拆分，一单可计入多个 agent，
-    #    invalid/not_issue 不占数量）。两套归因不同，NA 表示该 agent
-    #    无对应口径数据。
+    # 3. agent 明细：一张合并表，分组表头区分两段口径（各段行内严格可加和）。
+    #    平台人工确认段：人工确认问题数 = 确认漏洞 + 确认非误报 + 确认误报，
+    #        误报率 = 确认误报/(确认漏洞+确认误报)（与报表页口径一致）；
+    #    DTS 问题单段：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复，
+    #        修复率 = 已修复/问题单数。评测 case 口径（TP/FP）不进 agent 表。
+    #    平台数据不分评测模式（两模式同值）；验证 agent 不展示；
+    #    agent 归并后两段键一致，按行合并（无该段数据时各列为 0/NA）。
+    platform_stats = _platform_stats_by_agent()
     agg_agent_by_mode = agg.get("agent_detail_by_mode") or {}
-    elim_agent_by_mode = agg.get("eliminated_by_agent_by_mode") or {}
-    agent_fpr_stats = _aggregate_agent_fpr(summaries)
     agent_detail_by_mode: dict[str, list] = {}
     for mode in ("runtime", "dev", "unknown"):
-        eval_stats = agent_fpr_stats.get(mode, {}) or {}
-        elim_agent = elim_agent_by_mode.get(mode) or {}
-        rows = []
+        issue_map: dict[str, dict] = {}
         for r in (agg_agent_by_mode.get(mode) or []):
             agent = r.get("agent")
             # 漏洞验证 agent（webvuln_verify/cvuln_verify）是后端验证链路
-            # 的一环，不是被测评的产出方，不在误报/修复明细中展示。
+            # 的一环，不是被测评的产出方，不在明细中展示。
             if agent in ("webvuln_verify", "cvuln_verify"):
                 continue
             total = int(r.get("issues") or 0)
             fixed = (int(r.get("passed") or 0)
                      + int(r.get("no_regression") or 0)
                      + int(r.get("unattributable") or 0))
-            st = eval_stats.get(agent) or {}
-            tp = int(st.get("tp", 0) or 0)
-            fp = int(st.get("fp", 0) or 0)
-            e_fp = int((elim_agent.get(agent) or {}).get("FP") or 0)
-            denom = tp + fp
-            d_post = denom - e_fp
-            rows.append({
-                "agent": agent,
+            issue_map[agent] = {
                 "issues": total,
                 "passed": int(r.get("passed") or 0),
                 "no_regression": int(r.get("no_regression") or 0),
                 "unattributable": int(r.get("unattributable") or 0),
                 "pending": int(r.get("pending") or 0),
                 "fix_rate": (fixed / total) if total > 0 else None,
-                "tp": tp,
-                "fp": fp,
-                "fpr": (fp / denom) if denom > 0 else None,
-                "post_fp_eliminated": e_fp,
-                "post_fpr": ((fp - e_fp) / d_post)
-                if (d_post > 0 and fp >= e_fp) else None,
+            }
+        agents = list(platform_stats.keys())
+        agents += [a for a in issue_map if a not in platform_stats]
+        rows = []
+        for at in agents:
+            st = platform_stats.get(at) or {}
+            iv = issue_map.get(at) or {}
+            cv = int(st.get("confirmed_vulnerable") or 0)
+            cfp = int(st.get("confirmed_fp") or 0)
+            denom = cv + cfp
+            total = int(iv.get("issues") or 0)
+            fixed = (int(iv.get("passed") or 0)
+                     + int(iv.get("no_regression") or 0)
+                     + int(iv.get("unattributable") or 0))
+            rows.append({
+                "agent": at,
+                "confirmed_total": int(st.get("confirmed_total") or 0),
+                "confirmed_vulnerable": cv,
+                "confirmed_not_vulnerable": int(
+                    st.get("confirmed_not_vulnerable") or 0),
+                "confirmed_fp": cfp,
+                "fpr": (cfp / denom) if denom > 0 else None,
+                "issues": total,
+                "passed": int(iv.get("passed") or 0),
+                "no_regression": int(iv.get("no_regression") or 0),
+                "unattributable": int(iv.get("unattributable") or 0),
+                "pending": int(iv.get("pending") or 0),
+                "fix_rate": (fixed / total) if total > 0 else None,
             })
-        agent_detail_by_mode[mode] = sorted(
-            rows, key=lambda x: -x["issues"])
+        rows.sort(key=lambda x: (-x["confirmed_total"], -x["issues"]))
+        agent_detail_by_mode[mode] = rows
 
     now_cst = datetime.now(timezone(timedelta(hours=8)))
     try:
