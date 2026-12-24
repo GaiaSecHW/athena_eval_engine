@@ -315,8 +315,37 @@ function renderAgentDetail(detail, mode){
   if(!detail||!detail.length)return '';
   var agentLabels=AGENT_LABELS;
   var modeLabel=(mode==='dev')?'开发态':'运行态';
-  function pctClass(v){if(v===null||v===undefined)return 'pct-na';return v>0.5?'pct-bad':(v>0.2?'pct-warn':'pct-good');}
+  // 开发态基线是漏洞中心/V-Bench，平台人工确认是运行态口径：
+  // 开发态只展示 DTS 问题单段，不展示人工确认段。
+  if(mode==='dev'){
+    var dRows=detail.map(function(a){
+      var fixed=(a.passed||0)+(a.no_regression||0)+(a.unattributable||0);
+      var fixSub=(a.fix_rate===null||a.fix_rate===undefined)?'':(fixed+'/'+(a.issues||0));
+      return '<tr><td>'+(agentLabels[a.agent]||a.agent)+'</td>'
+        +'<td class="num">'+(a.issues||0)+'</td>'
+        +'<td class="num" style="color:var(--green)">'+(a.passed||0)+'</td>'
+        +'<td class="num" style="color:var(--green)">'+(a.no_regression||0)+'</td>'
+        +'<td class="num" style="color:var(--amber)">'+(a.unattributable||0)+'</td>'
+        +'<td class="num" style="color:var(--red)">'+(a.pending||0)+'</td>'
+        +'<td class="num">'+pctFix(a.fix_rate,fixSub)+'</td></tr>';
+    }).join('');
+    var ds=function(k){return detail.reduce(function(s,a){return s+(a[k]||0);},0);};
+    var dI=ds('issues'),dP=ds('passed'),dN=ds('no_regression'),dU=ds('unattributable'),dW=ds('pending');
+    var dFixed=dP+dN+dU;
+    var dFr=dI>0?((dFixed/dI)*100).toFixed(1)+'%<div style="font-size:11px;color:var(--sub);margin-top:1px">'+dFixed+'/'+dI+'</div>':'NA';
+    return '<div class="matrix-card"><div class="section-title">Agent 问题单修复明细（开发态）<span class="section-badge">'+dI+' 问题单</span></div>'
+      +'<table class="matrix-table agent-table"><thead><tr>'
+      +'<th>Agent</th><th>问题单数</th><th>回归通过</th><th>无回归关单</th><th>无法归因</th><th>待修复</th>'
+      +'<th title="（回归通过+无回归关单+无法归因）/问题单数，与周期报告口径一致">修复率</th>'
+      +'</tr></thead><tbody>'+dRows
+      +'<tr class="total-row"><td>合计</td><td class="num">'+dI+'</td><td class="num">'+dP+'</td><td class="num">'+dN+'</td><td class="num">'+dU+'</td><td class="num">'+dW+'</td><td class="num">'+dFr+'</td></tr>'
+      +'</tbody></table>'
+      +'<div style="font-size:12px;color:var(--sub);margin-top:8px">DTS 问题单口径：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复（invalid/not_issue 不计，按 agent_type 拆分一单可计入多个 agent）；修复率 =（回归通过+无回归关单+无法归因）/问题单数。开发态基线为漏洞中心/V-Bench，无平台人工确认数据。</div>'
+      +'</div>';
+  }
   function fixClass(v){if(v===null||v===undefined)return 'pct-na';return v>=0.8?'pct-good':(v>=0.5?'pct-warn':'pct-bad');}
+  function pctFix(v,sub){return (v===null||v===undefined)?'<span class="pct-na">NA</span>':'<span class="'+fixClass(v)+'">'+(v*100).toFixed(1)+'%</span>'+(sub?'<div style="font-size:11px;color:var(--sub);margin-top:1px">'+sub+'</div>':'');}
+  function pctClass(v){if(v===null||v===undefined)return 'pct-na';return v>0.5?'pct-bad':(v>0.2?'pct-warn':'pct-good');}
   function pct(v,cls,sub){return (v===null||v===undefined)?'<span class="pct-na">NA</span>':'<span class="'+cls(v)+'">'+(v*100).toFixed(1)+'%</span>'+(sub?'<div style="font-size:11px;color:var(--sub);margin-top:1px">'+sub+'</div>':'');}
   var rows=detail.map(function(a){
     var cv=a.confirmed_vulnerable||0,cfp=a.confirmed_fp||0;

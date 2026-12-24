@@ -616,6 +616,7 @@ _AGENT_GROUP_MAP = {
     "ai4web_fast": "turing",
     "ai4web_third": "turing",
     "ai4apk": "turing",
+    "aiforapkprivacyaudit": "turing",
     "ai4red": "turing",
     "ai4app_deep": "turing",
     "ai4app_fast": "turing",
@@ -1044,7 +1045,7 @@ def get_dashboard_overview():
             fixed = (int(iv.get("passed") or 0)
                      + int(iv.get("no_regression") or 0)
                      + int(iv.get("unattributable") or 0))
-            rows.append({
+            row = {
                 "agent": at,
                 "confirmed_total": int(st.get("confirmed_total") or 0),
                 "confirmed_vulnerable": cv,
@@ -1058,7 +1059,12 @@ def get_dashboard_overview():
                 "unattributable": int(iv.get("unattributable") or 0),
                 "pending": int(iv.get("pending") or 0),
                 "fix_rate": (fixed / total) if total > 0 else None,
-            })
+            }
+            # 两段都无数据的 agent（人工确认 0 且无问题单）不展示——
+            # 过滤测试/未知键（如 sdr_master、xxxxxx）。
+            if row["confirmed_total"] == 0 and row["issues"] == 0:
+                continue
+            rows.append(row)
         rows.sort(key=lambda x: (-x["confirmed_total"], -x["issues"]))
         agent_detail_by_mode[mode] = rows
 
