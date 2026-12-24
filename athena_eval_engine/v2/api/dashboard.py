@@ -1042,9 +1042,13 @@ def get_dashboard_overview():
             cfp = int(st.get("confirmed_fp") or 0)
             denom = cv + cfp
             total = int(iv.get("issues") or 0)
+            # 已修复 = 回归通过 + 无回归关单；无法归因与待修复计入未修复
             fixed = (int(iv.get("passed") or 0)
-                     + int(iv.get("no_regression") or 0)
-                     + int(iv.get("unattributable") or 0))
+                     + int(iv.get("no_regression") or 0))
+            # 已修复（消减）= 回归通过 + 无回归关单（与 KPI 卡口径一致，
+            # 不含无法归因）；修复后误报率在人工确认口径上扣减。
+            e_fix = (int(iv.get("passed") or 0)
+                     + int(iv.get("no_regression") or 0))
             row = {
                 "agent": at,
                 "confirmed_total": int(st.get("confirmed_total") or 0),
@@ -1053,6 +1057,9 @@ def get_dashboard_overview():
                     st.get("confirmed_not_vulnerable") or 0),
                 "confirmed_fp": cfp,
                 "fpr": (cfp / denom) if denom > 0 else None,
+                "post_eliminated": e_fix,
+                "post_fpr": ((cfp - e_fix) / (denom - e_fix))
+                if (denom - e_fix) > 0 and cfp >= e_fix else None,
                 "issues": total,
                 "passed": int(iv.get("passed") or 0),
                 "no_regression": int(iv.get("no_regression") or 0),

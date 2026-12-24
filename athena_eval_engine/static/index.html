@@ -319,7 +319,7 @@ function renderAgentDetail(detail, mode){
   // 开发态只展示 DTS 问题单段，不展示人工确认段。
   if(mode==='dev'){
     var dRows=detail.map(function(a){
-      var fixed=(a.passed||0)+(a.no_regression||0)+(a.unattributable||0);
+      var fixed=(a.passed||0)+(a.no_regression||0);
       var fixSub=(a.fix_rate===null||a.fix_rate===undefined)?'':(fixed+'/'+(a.issues||0));
       return '<tr><td>'+(agentLabels[a.agent]||a.agent)+'</td>'
         +'<td class="num">'+(a.issues||0)+'</td>'
@@ -331,16 +331,16 @@ function renderAgentDetail(detail, mode){
     }).join('');
     var ds=function(k){return detail.reduce(function(s,a){return s+(a[k]||0);},0);};
     var dI=ds('issues'),dP=ds('passed'),dN=ds('no_regression'),dU=ds('unattributable'),dW=ds('pending');
-    var dFixed=dP+dN+dU;
+    var dFixed=dP+dN;
     var dFr=dI>0?((dFixed/dI)*100).toFixed(1)+'%<div style="font-size:11px;color:var(--sub);margin-top:1px">'+dFixed+'/'+dI+'</div>':'NA';
     return '<div class="matrix-card"><div class="section-title">Agent 问题单修复明细（开发态）<span class="section-badge">'+dI+' 问题单</span></div>'
       +'<table class="matrix-table agent-table"><thead><tr>'
       +'<th>Agent</th><th>问题单数</th><th>回归通过</th><th>无回归关单</th><th>无法归因</th><th>待修复</th>'
-      +'<th title="（回归通过+无回归关单+无法归因）/问题单数，与周期报告口径一致">修复率</th>'
+      +'<th title="（回归通过+无回归关单）/问题单数；无法归因与待修复计入未修复">修复率</th>'
       +'</tr></thead><tbody>'+dRows
       +'<tr class="total-row"><td>合计</td><td class="num">'+dI+'</td><td class="num">'+dP+'</td><td class="num">'+dN+'</td><td class="num">'+dU+'</td><td class="num">'+dW+'</td><td class="num">'+dFr+'</td></tr>'
       +'</tbody></table>'
-      +'<div style="font-size:12px;color:var(--sub);margin-top:8px">DTS 问题单口径：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复（invalid/not_issue 不计，按 agent_type 拆分一单可计入多个 agent）；修复率 =（回归通过+无回归关单+无法归因）/问题单数。开发态基线为漏洞中心/V-Bench，无平台人工确认数据。</div>'
+      +'<div style="font-size:12px;color:var(--sub);margin-top:8px">DTS 问题单口径：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复（invalid/not_issue 不计，按 agent_type 拆分一单可计入多个 agent）；修复率 =（回归通过+无回归关单）/问题单数（无法归因与待修复计入未修复）。开发态基线为漏洞中心/V-Bench，无平台人工确认数据。</div>'
       +'</div>';
   }
   function fixClass(v){if(v===null||v===undefined)return 'pct-na';return v>=0.8?'pct-good':(v>=0.5?'pct-warn':'pct-bad');}
@@ -350,7 +350,9 @@ function renderAgentDetail(detail, mode){
   var rows=detail.map(function(a){
     var cv=a.confirmed_vulnerable||0,cfp=a.confirmed_fp||0;
     var fprSub=(a.fpr===null||a.fpr===undefined)?'':(cfp+'/'+(cv+cfp));
-    var fixed=(a.passed||0)+(a.no_regression||0)+(a.unattributable||0);
+    var e=(a.passed||0)+(a.no_regression||0);
+    var postSub=(a.post_fpr===null||a.post_fpr===undefined)?'':((cfp-e)+'/'+(cv+cfp-e)+' · 修复'+e);
+    var fixed=(a.passed||0)+(a.no_regression||0);
     var fixSub=(a.fix_rate===null||a.fix_rate===undefined)?'':(fixed+'/'+(a.issues||0));
     return '<tr><td>'+(agentLabels[a.agent]||a.agent)+'</td>'
       +'<td class="num">'+(a.confirmed_total||0)+'</td>'
@@ -358,6 +360,7 @@ function renderAgentDetail(detail, mode){
       +'<td class="num">'+(a.confirmed_not_vulnerable||0)+'</td>'
       +'<td class="num" style="color:var(--red)">'+cfp+'</td>'
       +'<td class="num">'+pct(a.fpr,pctClass,fprSub)+'</td>'
+      +'<td class="num">'+pct(a.post_fpr,pctClass,postSub)+'</td>'
       +'<td class="num">'+(a.issues||0)+'</td>'
       +'<td class="num" style="color:var(--green)">'+(a.passed||0)+'</td>'
       +'<td class="num" style="color:var(--green)">'+(a.no_regression||0)+'</td>'
@@ -368,20 +371,23 @@ function renderAgentDetail(detail, mode){
   var sum=function(k){return detail.reduce(function(s,a){return s+(a[k]||0);},0);};
   var sT=sum('confirmed_total'),sV=sum('confirmed_vulnerable'),sN=sum('confirmed_not_vulnerable'),sF=sum('confirmed_fp');
   var sI=sum('issues'),sP=sum('passed'),sNoR=sum('no_regression'),sU=sum('unattributable'),sW=sum('pending');
-  var sFixed=sP+sNoR+sU;
+  var sFixed=sP+sNoR;
+  var sE=sP+sNoR;
   var totFpr=(sV+sF)>0?((sF/(sV+sF))*100).toFixed(1)+'%<div style="font-size:11px;color:var(--sub);margin-top:1px">'+sF+'/'+(sV+sF)+'</div>':'NA';
+  var totPost=(sV+sF-sE)>0?(((sF-sE)/(sV+sF-sE))*100).toFixed(1)+'%<div style="font-size:11px;color:var(--sub);margin-top:1px">'+(sF-sE)+'/'+(sV+sF-sE)+' · 修复'+sE+'</div>':'NA';
   var totFr=sI>0?((sFixed/sI)*100).toFixed(1)+'%<div style="font-size:11px;color:var(--sub);margin-top:1px">'+sFixed+'/'+sI+'</div>':'NA';
   return '<div class="matrix-card"><div class="section-title">Agent 误报与修复明细（'+modeLabel+'）<span class="section-badge">'+sT+' 人工确认 · '+sI+' 问题单</span></div>'
     +'<table class="matrix-table agent-table"><thead>'
-    +'<tr><th rowspan="2">Agent</th><th colspan="5" style="border-bottom:1px solid var(--bd)">平台人工确认（不分评测模式）</th><th colspan="6" style="border-bottom:1px solid var(--bd)">DTS 问题单（'+modeLabel+'）</th></tr>'
+    +'<tr><th rowspan="2">Agent</th><th colspan="6" style="border-bottom:1px solid var(--bd)">平台人工确认（不分评测模式）</th><th colspan="6" style="border-bottom:1px solid var(--bd)">DTS 问题单（'+modeLabel+'）</th></tr>'
     +'<tr><th>人工确认问题数</th><th>确认漏洞</th><th>确认非误报</th><th>确认误报</th>'
     +'<th title="确认误报/(确认漏洞+确认误报)，与报表页/周期报告口径一致">误报率</th>'
+    +'<th title="(确认误报-已修复)/(确认漏洞+确认误报-已修复)；已修复=右段回归通过+无回归关单（不含无法归因）">修复后误报率</th>'
     +'<th>问题单数</th><th>回归通过</th><th>无回归关单</th><th>无法归因</th><th>待修复</th>'
-    +'<th title="（回归通过+无回归关单+无法归因）/问题单数，与周期报告口径一致">修复率</th></tr>'
+    +'<th title="（回归通过+无回归关单）/问题单数；无法归因与待修复计入未修复">修复率</th></tr>'
     +'</thead><tbody>'+rows
-    +'<tr class="total-row"><td>合计</td><td class="num">'+sT+'</td><td class="num">'+sV+'</td><td class="num">'+sN+'</td><td class="num">'+sF+'</td><td class="num">'+totFpr+'</td><td class="num">'+sI+'</td><td class="num">'+sP+'</td><td class="num">'+sNoR+'</td><td class="num">'+sU+'</td><td class="num">'+sW+'</td><td class="num">'+totFr+'</td></tr>'
+    +'<tr class="total-row"><td>合计</td><td class="num">'+sT+'</td><td class="num">'+sV+'</td><td class="num">'+sN+'</td><td class="num">'+sF+'</td><td class="num">'+totFpr+'</td><td class="num">'+totPost+'</td><td class="num">'+sI+'</td><td class="num">'+sP+'</td><td class="num">'+sNoR+'</td><td class="num">'+sU+'</td><td class="num">'+sW+'</td><td class="num">'+totFr+'</td></tr>'
     +'</tbody></table>'
-    +'<div style="font-size:12px;color:var(--sub);margin-top:8px">左段平台口径（仅人工确认，未确认的上报不计）：人工确认问题数 = 确认漏洞 + 确认非误报 + 确认误报；误报率 = 确认误报/(确认漏洞+确认误报)。右段 DTS 问题单口径：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复（invalid/not_issue 不计，按 agent_type 拆分一单可计入多个 agent）；修复率 =（回归通过+无回归关单+无法归因）/问题单数。agent 归并：Turing 含 AI4Web Deep/Fast/Third、AI4Apk、AI4Red、AI4App Deep/Fast；Argo 含 Argo Flash；Dataflow 含 KG-Source 扫描；SecMate 含 SecMate Scan。</div>'
+    +'<div style="font-size:12px;color:var(--sub);margin-top:8px">左段平台口径（仅人工确认，未确认的上报不计）：人工确认问题数 = 确认漏洞 + 确认非误报 + 确认误报；误报率 = 确认误报/(确认漏洞+确认误报)；修复后误报率 =（确认误报-已修复)/(确认漏洞+确认误报-已修复)，已修复 = 未修复的补集：右段回归通过 + 无回归关单。右段 DTS 问题单口径：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复（invalid/not_issue 不计，按 agent_type 拆分一单可计入多个 agent）；修复率 =（回归通过+无回归关单）/问题单数（无法归因与待修复计入未修复）。agent 归并：Turing 含 AI4Web Deep/Fast/Third、AI4Apk、AI4Red、AI4App Deep/Fast；Argo 含 Argo Flash；Dataflow 含 KG-Source 扫描；SecMate 含 SecMate Scan。</div>'
     +'</div>';
 }
 
