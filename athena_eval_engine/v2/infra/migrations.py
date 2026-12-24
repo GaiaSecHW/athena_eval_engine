@@ -1088,6 +1088,16 @@ MIGRATIONS = [
             "  ADD COLUMN detail_skipped INT NOT NULL DEFAULT 0 AFTER detail_ok",
         ],
     },
+    {
+        "id": "067_evaluation_summary_knowledge_eval",
+        "desc": "evaluation_summary 增加 knowledge_eval JSON：知识记忆使用"
+                "评价的 agent 级统计与 LLM 叙述（不含明细，明细在 "
+                "lifecycle 报告文件），供首页 agent 级聚合",
+        "sql": [
+            "ALTER TABLE evaluation_summary "
+            "ADD COLUMN knowledge_eval JSON NULL AFTER annotation_stats",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过

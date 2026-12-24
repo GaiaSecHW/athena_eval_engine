@@ -56,6 +56,7 @@ class ReportAssembler:
         case_session_matches: list[dict] | None = None,
         eval_mode: str = "dev",
         annotation_skipped_cases: list[dict] | None = None,
+        knowledge_eval: dict | None = None,
     ) -> str:
         """组装生命周期分析段报告，写入 {reports_dir}/{evaluation_id}_lifecycle.json。
 
@@ -103,6 +104,9 @@ class ReportAssembler:
                 "insufficient_cases", []),
             # case 级 outcome 分布 + 匹配情况：FP/FN=0 时报告为空，必须说明原因
             "case_outcome_summary": case_outcome_summary or {},
+            # 知识记忆使用评价（四段：①总貌数字 ②帮忙明细 ③掉链子明细
+            # ④LLM 任务级结论；数字程序算死、明细可回溯 session）
+            "knowledge_eval": knowledge_eval or {},
         }
         if data_quality_warnings:
             report["data_quality_warnings"] = data_quality_warnings

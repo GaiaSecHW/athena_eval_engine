@@ -97,7 +97,7 @@ _SUMMARY_COLS = (
     "evaluation_id", "eval_mode", "tp_count", "fp_count", "fn_count", "tn_count",
     "recall_rate", "precision_rate", "fpr_rate",
     "agent_outcomes", "breakpoint_distribution",
-    "project_id", "task_id", "annotation_stats",
+    "project_id", "task_id", "annotation_stats", "knowledge_eval",
 )
 
 
@@ -127,6 +127,7 @@ def _normalize_summary(row: dict) -> dict:
         "task_id": row.get("task_id") or "",
         "source": str(row.get("source") or "platform").strip().lower(),
         "annotation_stats": _json_obj(row.get("annotation_stats")),
+        "knowledge_eval": _json_obj(row.get("knowledge_eval")),
     }
 
 
@@ -175,6 +176,16 @@ def _load_summaries(eids: list[str]) -> dict[str, dict]:
             _backfill_annotation_stats(need_stats, out)
         except Exception as e:
             log("DASHBOARD", f"回填 annotation_stats 失败: {e}")
+    # 存量评测补 knowledge_eval（每个进程只尝试一次；只更新该列）
+    global _knowledge_eval_backfill_attempted
+    need_ke = [eid for eid in eids
+               if eid in out and not (out[eid].get("knowledge_eval") or {})]
+    if need_ke and not _knowledge_eval_backfill_attempted:
+        _knowledge_eval_backfill_attempted = True
+        try:
+            _backfill_knowledge_eval(need_ke, out)
+        except Exception as e:
+            log("DASHBOARD", f"回填 knowledge_eval 失败: {e}")
     return out
 
 
@@ -233,6 +244,104 @@ def _backfill_annotation_stats(eids: list[str], out: dict[str, dict]) -> None:
         )
     _db_query(_write)
     log("DASHBOARD", f"回填 annotation_stats {len(rows)} 个评测")
+
+
+_knowledge_eval_backfill_attempted = False
+
+
+def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
+    """从 ROOT_CAUSE 调试文件回填存量评测的知识记忆评价（无明细版）。
+
+    存量评测的 FINALIZE 早于本功能上线，evaluation_summary 没有
+    knowledge_eval 列值；RCA 结果在 _debug_root_cause.json 里，
+    重建统计后回写（叙述走指纹缓存，与 pipeline 生成同输出）。
+    """
+    from ..lifecycle.knowledge_eval import (
+        build_knowledge_eval_stats,
+        generate_knowledge_eval_narrative,
+    )
+
+    def _read_one(eid: str):
+        path = os.path.join(REPORTS_DIR, f"{eid}_debug_root_cause.json")
+        if not os.path.isfile(path):
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                rc = (json.load(f) or {}).get("results") or []
+            if not isinstance(rc, list) or not rc:
+                return None
+            stats = build_knowledge_eval_stats(rc)
+            stats["narrative"] = generate_knowledge_eval_narrative(
+                stats, eid)
+            return eid, stats
+        except Exception as e:
+            log("DASHBOARD", f"读取 ROOT_CAUSE 调试文件失败 {eid}: {e}")
+            return None
+
+    rows = []
+    for item in _parallel_map(_read_one, eids):
+        if not item:
+            continue
+        eid, stats = item
+        # 落库版不含明细（与 orchestrator._ke_summary 同规则）
+        agents = {
+            at: {k: v for k, v in u.items() if k != "details"}
+            for at, u in (stats.get("agents") or {}).items()}
+        summary = {
+            "coverage": stats.get("coverage") or {},
+            "agents": agents,
+            "overall": stats.get("overall") or {},
+            "narrative": stats.get("narrative") or {},
+        }
+        out[eid]["knowledge_eval"] = summary
+        rows.append((json.dumps(summary, ensure_ascii=False), eid))
+    if not rows:
+        return
+
+    def _write(cur):
+        cur.executemany(
+            "UPDATE evaluation_summary "
+            "SET knowledge_eval=%s "
+            "WHERE evaluation_id=%s",
+            rows,
+        )
+    _db_query(_write)
+    log("DASHBOARD", f"回填 knowledge_eval {len(rows)} 个评测")
+
+
+def _aggregate_knowledge_eval(summaries: dict[str, dict]) -> dict:
+    """知识记忆使用评价（首页 agent 级聚合，领导视角）。
+
+    口径：每个 (project, task) 取最新评测的冻结结果（与人工确认分析
+    同一去重规则），跨任务按 agent 合并数字——无时间窗口。
+    叙述由 LLM 基于聚合数字生成、输入指纹缓存（同数字同输出）。
+    """
+    from ..lifecycle.knowledge_eval import (
+        merge_knowledge_eval_stats,
+        generate_knowledge_eval_narrative,
+    )
+    latest: dict[tuple[str, str], dict] = {}
+    for eid, s in summaries.items():
+        ke = s.get("knowledge_eval") or {}
+        if not (ke.get("agents") or {}):
+            continue
+        pid = str(s.get("project_id") or "")
+        tid = str(s.get("task_id") or "")
+        key = (pid, tid) if (pid or tid) else ("", str(eid))
+        prev = latest.get(key)
+        if prev is None or str(eid) > str(prev.get("_eid") or ""):
+            latest[key] = {**ke, "_eid": eid}
+    if not latest:
+        return {}
+
+    merged = merge_knowledge_eval_stats(list(latest.values()))
+    try:
+        merged["narrative"] = generate_knowledge_eval_narrative(merged)
+    except Exception as e:
+        log("DASHBOARD", f"知识记忆评价叙述生成失败（保留数字）: {e}")
+        merged["narrative"] = {"task_conclusion": "", "agent_lines": {}}
+    merged["task_count"] = len(latest)
+    return merged
 
 
 def _backfill_summaries(eids: list[str], persist: bool = True) -> dict[str, dict]:
@@ -933,6 +1042,7 @@ def get_dashboard_overview():
         "agent_detail": agent_detail_by_mode,
         "cause_agent_matrix": agg.get("cause_agent_matrix", {}),
         "annotation_analysis": _aggregate_annotation_analysis(summaries),
+        "knowledge_eval": _aggregate_knowledge_eval(summaries),
         "breakpoint_matrix": _aggregate_breakpoints(summaries),
         "dts": agg.get("dts", {}),
         "updated_at": now_cst.strftime("%Y-%m-%d %H:%M:%S"),

@@ -134,6 +134,22 @@ def _build_annotation_stats(case_details: dict) -> dict:
     return build_annotation_stats(case_details)
 
 
+def _ke_summary(knowledge_eval: dict | None) -> dict:
+    """知识记忆评价落库版：剥离 ②③明细（明细留在 lifecycle 报告文件），
+    看板聚合只需要 agent 级数字与叙述。"""
+    ke = knowledge_eval or {}
+    agents = {
+        at: {k: v for k, v in u.items() if k != "details"}
+        for at, u in (ke.get("agents") or {}).items()
+    }
+    return {
+        "coverage": ke.get("coverage") or {},
+        "agents": agents,
+        "overall": ke.get("overall") or {},
+        "narrative": ke.get("narrative") or {},
+    }
+
+
 class Orchestrator:
     """v2 Pipeline 编排器。
 
@@ -261,6 +277,14 @@ class Orchestrator:
             assert_transition(stages.RESOLVING, stages.REPORTING)
             _set_status_safe(evaluation_id, stages.REPORTING)
 
+            # 知识记忆使用评价（①②③程序统计 + ④LLM 叙述，指纹缓存）：
+            # 纯只读消费 RCA 结果，重跑路径幂等（叙述同数字同输出）。
+            _set_progress(evaluation_id, "知识记忆使用评价...")
+            knowledge_eval = self._build_knowledge_eval(
+                evaluation_id, root_cause_results,
+                annotation_skipped_count=len(annotation_skipped_cases),
+            )
+
             # 分析对象告警：无 FP/FN、全部 case 匹配不到 session 等。
             # 「跑完了但没有任何可分析对象」必须显式提示，不能与正常空报告混同。
             case_outcome_summary = self._build_case_outcome_summary(
@@ -293,6 +317,7 @@ class Orchestrator:
                     case_session_matches=case_session_matches,
                     eval_mode=eval_mode,
                     annotation_skipped_cases=annotation_skipped_cases,
+                    knowledge_eval=knowledge_eval,
                 )
                 log("ORCH", f"REPORTING done: recall={recall_precision.get('recall_rate')}, "
                       f"precision={recall_precision.get('precision_rate')}")
@@ -317,6 +342,8 @@ class Orchestrator:
                 baseline_annotations=_build_baseline_annotations(case_details),
                 # 人工确认标注完整度（首页「人工确认分析」用）
                 annotation_stats=_build_annotation_stats(case_details),
+                # 知识记忆使用评价（首页 agent 级聚合用，不含明细）
+                knowledge_eval=knowledge_eval,
             )
             # 有数据质量告警时标记为 COMPLETED_WITH_WARNINGS
             if data_quality_warnings:
@@ -1637,6 +1664,30 @@ class Orchestrator:
 
     # ── REPORTING ────────────────────────────────────
 
+    def _build_knowledge_eval(
+        self, evaluation_id: str,
+        root_cause_results: list[dict],
+        annotation_skipped_count: int = 0,
+    ) -> dict:
+        """构建知识记忆使用评价（程序统计 + LLM 叙述）。
+
+        只读消费 RCA 结果；叙述按输入指纹缓存（同数字同输出），
+        LLM 失败时叙述为空、程序数字保留。
+        """
+        from ..lifecycle.knowledge_eval import (
+            build_knowledge_eval_stats,
+            generate_knowledge_eval_narrative,
+        )
+        stats = build_knowledge_eval_stats(
+            root_cause_results,
+            annotation_skipped_count=annotation_skipped_count,
+        )
+        stats["narrative"] = generate_knowledge_eval_narrative(
+            stats, evaluation_id)
+        log("ORCH", f"知识记忆评价: {len(stats.get('agents') or {})} 个 agent, "
+              f"需要查 {stats.get('overall', {}).get('need', 0)}")
+        return stats
+
     def _assemble_report(
         self, evaluation_id: str,
         root_cause_results: list, causal_chain: dict,
@@ -1646,6 +1697,7 @@ class Orchestrator:
         case_session_matches: list[dict] | None = None,
         eval_mode: str = "dev",
         annotation_skipped_cases: list[dict] | None = None,
+        knowledge_eval: dict | None = None,
     ):
         """报告组装。
 
@@ -1668,6 +1720,7 @@ class Orchestrator:
             case_session_matches=case_session_matches or [],
             eval_mode=eval_mode,
             annotation_skipped_cases=annotation_skipped_cases or [],
+            knowledge_eval=knowledge_eval or {},
         )
 
         # 写入基础报告段
@@ -1703,6 +1756,7 @@ class Orchestrator:
         task_id: str = "",
         baseline_annotations: dict | None = None,
         annotation_stats: dict | None = None,
+        knowledge_eval: dict | None = None,
     ):
         """写入 evaluation_report 表，状态设为 COMPLETED。
 
@@ -1793,8 +1847,8 @@ class Orchestrator:
                 " baseline_annotations, "
                 " tp_count, fp_count, fn_count, tn_count, "
                 " recall_rate, precision_rate, fpr_rate, agent_outcomes, "
-                " breakpoint_distribution, annotation_stats) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                " breakpoint_distribution, annotation_stats, knowledge_eval) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE "
                 "eval_mode=VALUES(eval_mode), "
                 "project_id=VALUES(project_id), task_id=VALUES(task_id), "
@@ -1810,7 +1864,8 @@ class Orchestrator:
                 "fpr_rate=VALUES(fpr_rate), "
                 "agent_outcomes=VALUES(agent_outcomes), "
                 "breakpoint_distribution=VALUES(breakpoint_distribution), "
-                "annotation_stats=VALUES(annotation_stats)",
+                "annotation_stats=VALUES(annotation_stats), "
+                "knowledge_eval=VALUES(knowledge_eval)",
                 (
                     evaluation_id,
                     eval_mode or "",
@@ -1828,6 +1883,7 @@ class Orchestrator:
                     _json_dumps(agent_outcomes or {}),
                     _json_dumps(causal_chain.get("cross_attribution_matrix") or {}),
                     _json_dumps(annotation_stats or {}),
+                    _json_dumps(_ke_summary(knowledge_eval)),
                 ),
             )
 

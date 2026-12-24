@@ -146,6 +146,8 @@ async function renderHome(){
 
     +renderAnnotationAnalysis(dash.annotation_analysis||{})
 
+    +renderKnowledgeEval(dash.knowledge_eval||{})
+
     +renderAgentDetail(rtAgent, 'runtime')
     +renderAgentDetail(devAgent, 'dev')
     +renderBreakpointMatrix(bpMatrix.runtime, '运行态 · 断点分布（Agent × L 级别）')
@@ -197,6 +199,47 @@ function renderAnnotationAnalysis(a){
       +'</div>';
   }
   return annotationCard('人工确认分析',a);
+}
+
+// 知识记忆使用评价（agent 级聚合，领导视角）：数字读任务报告冻结结果，
+// 评价文字由 LLM 基于聚合数字生成（输入指纹缓存）。无时间窗口。
+function renderKnowledgeEval(ke){
+  ke=ke||{};
+  var agents=ke.agents||{};
+  var keys=Object.keys(agents);
+  if(!keys.length) return '';
+  var lines=(ke.narrative||{}).agent_lines||{};
+  function pct(v){
+    if(v===null||v===undefined) return '<span class="pct-na">NA</span>';
+    var p=v*100;
+    var cls=p>=80?'pct-good':(p>=50?'pct-warn':'pct-bad');
+    return '<span class="'+cls+'">'+p.toFixed(1)+'%</span>';
+  }
+  keys.sort(function(x,y){return (agents[y].need||0)-(agents[x].need||0);});
+  var rows=keys.map(function(at){
+    var u=agents[at]||{};
+    return '<tr><td style="font-weight:700">'+(AGENT_LABELS[at]||at)+'</td>'
+      +'<td class="num">'+(u.need||0)+'</td>'
+      +'<td class="num">'+pct(u.visited_rate)+'</td>'
+      +'<td class="num">'+pct(u.used_rate)+'</td>'
+      +'<td class="num"><span style="color:var(--green)">'+(u.helped||0)+' 帮忙</span> / <span style="color:var(--red)">'+(u.misled||0)+' 误导</span> / <span style="color:var(--amber)">'+(u.neutral||0)+' 未推动</span></td>'
+      +'<td style="max-width:360px;line-height:1.6">'+esc(lines[at]||'')+'</td></tr>';
+  }).join('');
+  var o=ke.overall||{};
+  var conclusion=((ke.narrative||{}).task_conclusion)||'';
+  return '<div class="matrix-card">'
+    +'<div class="section-title">知识记忆使用评价<span class="section-badge">'+(ke.task_count||0)+' 个任务 · 每任务取最新评测</span></div>'
+    +'<table class="matrix-table"><thead><tr>'
+    +'<th>Agent</th><th>需要查</th><th title="去查/需要查（case 级）">去查率</th><th title="用上/需要查（case 级）">用上率</th><th>用上构成</th><th>评价（LLM）</th>'
+    +'</tr></thead><tbody>'+rows
+    +'<tr class="total-row"><td>合计 / 整体</td><td class="num">'+(o.need||0)+'</td>'
+    +'<td class="num">'+pct(o.visited_rate)+'</td>'
+    +'<td class="num">'+pct(o.used_rate)+'</td>'
+    +'<td class="num"><span style="color:var(--green)">'+(o.helped||0)+' 帮忙</span> / <span style="color:var(--red)">'+(o.misled||0)+' 误导</span> / <span style="color:var(--amber)">'+(o.neutral||0)+' 未推动</span></td>'
+    +'<td style="max-width:360px;line-height:1.6">'+esc(conclusion)+'</td></tr>'
+    +'</tbody></table>'
+    +'<div style="font-size:12px;color:var(--sub);margin-top:8px">口径：case 级（同一 case 多次知识访问，任一次满足即计入分子）；每个（项目，任务）取最新一次完成评测的冻结结果聚合，无时间窗口。用上 = 帮忙 + 误导 + 未推动；去查 = 用上 + 查了没用；需要查 = 去查 + 没去查。评价文字由 LLM 基于聚合数字生成（同数字同输出），逐任务明细见任务报告「知识记忆使用评价」。</div>'
+    +'</div>';
 }
 
 // 比率卡分子分项：分母为 0 时显示“暂无数据”，否则“动词 分子/分母”

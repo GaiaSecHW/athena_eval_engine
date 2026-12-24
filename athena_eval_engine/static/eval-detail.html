@@ -165,6 +165,87 @@ function renderLifecycle(lc){
     +'</div>';
 }
 
+// 知识记忆使用评价段（①总貌 ②帮忙 ③掉链子 ④LLM 结论）
+// 数字程序算死；②③明细引用 RCA 断点的真实查询/返回原文，可回溯 session。
+function renderKnowledgeEvalSection(ke){
+  if(!ke)return '';
+  function _esc(s){return String(s==null?'':s).replace(/</g,'&lt;');}
+  var o=ke.overall||{},cov=ke.coverage||{},agents=ke.agents||{};
+  var narr=ke.narrative||{};
+  var need=o.need||0,visited=o.visited||0,used=o.used||0;
+  var helped=o.helped||0,misled=o.misled||0,neutral=o.neutral||0;
+  var notUsed=o.not_used||0,notInit=o.not_initiated||0;
+  function pct(v){return (v===null||v===undefined)?'NA':(v*100).toFixed(1)+'%';}
+  // ① 总貌：四卡 + 堆叠比例条（勾稽：用上=帮忙+误导+未推动）
+  var wHelped=need?(helped/need*100):0,wMisled=need?(misled/need*100):0,
+      wNeutral=need?(neutral/need*100):0,wNotUsed=need?(notUsed/need*100):0,
+      wNotInit=need?(notInit/need*100):0;
+  var kpi='<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-bottom:14px">'
+    +'<div class="mcard"><div class="mc-label">需要查知识</div><div class="mc-val">'+need+'</div><div class="mc-sub">case 级</div></div>'
+    +'<div class="mcard"><div class="mc-label">去查了</div><div class="mc-val" style="color:var(--green)">'+visited+'</div><div class="mc-sub">去查率 '+pct(o.visited_rate)+' · 没去查 '+notInit+'</div></div>'
+    +'<div class="mcard"><div class="mc-label">用上且帮忙</div><div class="mc-val" style="color:var(--green)">'+helped+'</div><div class="mc-sub">取回且推理引用、推动结论</div></div>'
+    +'<div class="mcard"><div class="mc-label">用上但误导 / 未推动</div><div class="mc-val" style="color:var(--red)">'+misled+' <span style="font-size:14px">/</span> '+neutral+'</div><div class="mc-sub">查了没用 '+notUsed+'</div></div>'
+    +'</div>'
+    +'<div style="display:flex;height:12px;border-radius:6px;overflow:hidden;border:1px solid var(--bd);margin-bottom:6px">'
+    +'<div style="width:'+wHelped+'%;background:var(--green)" title="用上且帮忙 '+helped+'"></div>'
+    +'<div style="width:'+wMisled+'%;background:var(--red)" title="用上但误导 '+misled+'"></div>'
+    +'<div style="width:'+wNeutral+'%;background:var(--amber)" title="用了未推动 '+neutral+'"></div>'
+    +'<div style="width:'+wNotUsed+'%;background:#64748b" title="查了没用上 '+notUsed+'"></div>'
+    +'<div style="width:'+wNotInit+'%;background:var(--amber)" title="没去查 '+notInit+'"></div>'
+    +'</div>'
+    +'<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin-bottom:10px">'
+    +'<span>勾稽：用上 '+used+' = 帮忙 '+helped+' + 误导 '+misled+' + 未推动 '+neutral+'</span>'
+    +'<span>去查 '+visited+' = 用上 '+used+' + 查了没用 '+notUsed+'</span>'
+    +'<span>需要查 '+need+' = 去查 '+visited+' + 没去查 '+notInit+'</span>'
+    +'</div>'
+    +'<div style="font-size:12px;color:var(--sub);line-height:1.7">覆盖基座：进入根因分析的 case '+(cov.analyzed_cases||0)+' 个'+((cov.annotation_skipped||0)?'；标注不足跳过的 FP '+(cov.annotation_skipped||0)+' 个不在本评价内（见「未生成 DTS 单的 Case」）':'')+'。case 级口径：同一 case 多次知识访问，任一次满足即计入分子。</div>';
+  // ④ LLM 结论
+  var concl=(narr.task_conclusion||'').trim();
+  var conclHtml=concl?('<div style="margin-top:14px;border:1px solid var(--bd);border-left:3px solid var(--acc);border-radius:10px;padding:14px 16px;font-size:15px;line-height:1.9">'
+    +'<div style="font-size:11px;color:var(--sub);margin-bottom:6px">④ 任务级结论 · LLM 基于上述事实生成（输入指纹缓存，同数据同输出）</div>'
+    +_esc(concl)+'</div>'):'';
+  // ②③ 折叠明细
+  var bucketMeta={
+    helped:{t:'② 帮上忙的',c:'var(--green)',d:'取回且推理引用、推动结论'},
+    misled:{t:'③ 知识误导（G）',c:'var(--red)',d:'取回内容把推理带偏 → 清知识库脏数据'},
+    C:{t:'③ 查了没得（C）',c:'var(--red)',d:'知识库无对应内容 → 修知识库内容'},
+    D:{t:'③ 查询不聚焦/链路（D）',c:'var(--amber)',d:'查询关键词或访问路径问题 → 修查询生成'},
+    E:{t:'③ 查到没用上（E）',c:'#64748b',d:'取回了但推理未引用 → 修 agent 引用习惯'},
+    F:{t:'③ 用了未推动（F）',c:'var(--amber)',d:'引用了但未判推动效果 → 核实知识呈现效果'},
+    A:{t:'③ 该查没查（A）',c:'var(--red)',d:'结论需要外部知识但未发起访问 → 修 agent 查询习惯'}
+  };
+  var order=['helped','C','D','E','F','misled','A'];
+  var detailsHtml='';
+  // 汇总各 agent 的明细（任务报告按桶展示，桶内条目带 agent 标）
+  order.forEach(function(bk){
+    var meta=bucketMeta[bk];if(!meta)return;
+    var items=[];
+    Object.keys(agents).forEach(function(at){
+      var det=(agents[at]||{}).details||{};
+      var list=det[bk]||[];
+      list.forEach(function(it){it._agent=at;items.push(it);});
+    });
+    if(!items.length)return;
+    var itemHtml=items.map(function(it){
+      return '<div style="margin-bottom:8px;padding:10px 12px;background:var(--p2);border-radius:8px;font-size:13px;line-height:1.7">'
+        +'<span class="knd" style="background:rgba(37,99,235,.12);color:var(--acc)">'+(AGENT_LABELS[it._agent]||it._agent)+'</span> '
+        +'<span class="knd" style="color:var(--sub)">case '+_esc(it.case_id)+'</span>'
+        +(it.query?'<div style="margin-top:4px"><b style="color:var(--sub)">查询：</b>'+_esc(it.query)+'</div>':'')
+        +(it.returned?'<div><b style="color:var(--sub)">返回：</b>'+_esc(it.returned)+'</div>':'')
+        +'<div style="font-size:11px;color:var(--sub);margin-top:2px">session '+_esc(it.session_id)+' · 断点 '+_esc(it.breakpoint)+'</div>'
+        +'</div>';
+    }).join('');
+    detailsHtml+='<details style="margin-top:10px;border:1px solid var(--bd);border-radius:10px;background:var(--p2)">'
+      +'<summary style="cursor:pointer;padding:10px 14px;font-size:14px;font-weight:600;color:'+meta.c+'">'+meta.t+' · '+items.length+' 条 <span style="font-weight:400;font-size:12px;color:var(--sub)">'+meta.d+'</span></summary>'
+      +'<div style="padding:0 14px 12px">'+itemHtml+'</div>'
+      +'</details>';
+  });
+  return '<div class="card" style="margin-bottom:16px"><h3>知识记忆使用评价</h3>'
+    +'<div style="font-size:12px;color:var(--sub);margin-bottom:12px">数字程序统计（与「成因汇总」同源：RCA session 级断点）；②③明细引用真实查询原文，可回溯 session 核对。</div>'
+    +kpi+conclHtml+detailsHtml
+    +'</div>';
+}
+
 // 知识/记忆使用情况卡片渲染
 function renderKMSummary(km,title){
   if(!km||typeof km!=='object'){return '';}
@@ -352,6 +433,9 @@ function renderV2Report(d){
 
   <!-- 生命周期分析段 -->
   ${d.lifecycle?renderLifecycle(d.lifecycle):(_partial&&_partial.running?'<div class="card" style="margin-bottom:16px"><h3>L0-L8 生命周期分析</h3><div style="color:var(--sub);padding:20px;text-align:center">计算中…</div></div>':'')}
+
+  <!-- 知识记忆使用评价段（四段：①总貌 ②帮忙 ③掉链子 ④结论） -->
+  ${d.lifecycle&&d.lifecycle.knowledge_eval&&Object.keys(d.lifecycle.knowledge_eval.agents||{}).length?renderKnowledgeEvalSection(d.lifecycle.knowledge_eval):''}
 
   <!-- 问题单 -->
   <div id="dts-section"></div>
