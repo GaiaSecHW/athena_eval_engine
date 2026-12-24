@@ -41,6 +41,11 @@ from ..infra.log_util import log
 #: 评价缓存版本（prompt/结构变更时递增，旧缓存自动失效）
 _KE_CACHE_VERSION = 1
 
+#: 统计口径版本（v2：去查/用上等分子只在 l1_need=true 的单元内计数，
+#: 修复"不需要知识但主动查了"的单元把去查率顶到 >100% 的问题；
+#: 落库/回填带此版本，版本不符自动重算）
+STATS_VERSION = 2
+
 #: 桶定义：③掉链子的分桶 → 责任方说明（展示用）
 BUCKET_LABELS = {
     "A": "该查没查 → 修 agent 查询习惯",
@@ -246,22 +251,30 @@ def build_knowledge_eval_stats(
                         "breakpoint": str(kp.get("breakpoint") or ""),
                     })
 
+            # 分子只在 need=true 的单元内计数（v2 口径）：不需要知识却
+            # 主动查了的单元（over-query）不进分子，保证
+            # need = visited + not_initiated、visited = used + not_used
+            # 两条勾稽严格成立、比率 ≤ 100%。
             if need:
                 u["need"] += 1
-            if visited:
-                u["visited"] += 1
-            if used:
-                u["used"] += 1
-            if helped:
-                u["helped"] += 1
-            if misled:
-                u["misled"] += 1
-            if neutral:
-                u["neutral"] += 1
-            if need and not visited:
-                u["not_initiated"] += 1
-            elif visited and not used:
-                u["not_used"] += 1
+                if visited:
+                    u["visited"] += 1
+                if used:
+                    u["used"] += 1
+                if helped:
+                    u["helped"] += 1
+                if misled:
+                    u["misled"] += 1
+                if neutral:
+                    u["neutral"] += 1
+                if not visited:
+                    u["not_initiated"] += 1
+                elif not used:
+                    u["not_used"] += 1
+
+    # 全零 agent（旧数据无 agent_type 的验证链等）不进评价，避免噪音行
+    agents = {at: u for at, u in agents.items()
+              if (u["need"] or u["visited"] or u["used"])}
 
     # 比率 + overall
     for u in agents.values():
@@ -390,22 +403,22 @@ def _narrative_input(stats: dict) -> str:
     lines = []
     o = stats.get("overall") or {}
     lines.append(
-        f"整体：需要查 {o.get('need', 0)}，去查 {o.get('visited', 0)}，"
-        f"用上 {o.get('used', 0)}（帮忙 {o.get('helped', 0)} + 误导 "
-        f"{o.get('misled', 0)} + 未推动 {o.get('neutral', 0)}），"
-        f"查了没用 {o.get('not_used', 0)}，"
+        f"整体：需要查 {o.get('need', 0)} 个 case 单元，去查 "
+        f"{o.get('visited', 0)}，用上 {o.get('used', 0)}（帮忙 "
+        f"{o.get('helped', 0)} + 误导 {o.get('misled', 0)} + 未推动 "
+        f"{o.get('neutral', 0)}），查了没用 {o.get('not_used', 0)}，"
         f"没去查 {o.get('not_initiated', 0)}；"
         f"去查率 {o.get('visited_rate')}，用上率 {o.get('used_rate')}")
     for at, u in (stats.get("agents") or {}).items():
         b = u.get("buckets") or {}
         lines.append(
-            f"agent {at}：需要查 {u.get('need', 0)}，去查 "
+            f"agent {at}：需要查 {u.get('need', 0)} 个 case 单元，去查 "
             f"{u.get('visited', 0)}，用上 {u.get('used', 0)}（帮忙 "
             f"{u.get('helped', 0)} + 误导 {u.get('misled', 0)} + "
             f"未推动 {u.get('neutral', 0)}）；"
-            f"掉链子桶 A={b.get('A', 0)} C={b.get('C', 0)} "
+            f"掉链子断点条数 A={b.get('A', 0)} C={b.get('C', 0)} "
             f"D={b.get('D', 0)} E={b.get('E', 0)} F={b.get('F', 0)} "
-            f"G={b.get('G', 0)}")
+            f"G={b.get('G', 0)}（桶计数为断点条数，可多于 case 数）")
     return "\n".join(lines)
 
 

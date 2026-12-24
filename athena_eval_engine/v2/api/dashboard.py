@@ -176,10 +176,17 @@ def _load_summaries(eids: list[str]) -> dict[str, dict]:
             _backfill_annotation_stats(need_stats, out)
         except Exception as e:
             log("DASHBOARD", f"回填 annotation_stats 失败: {e}")
-    # 存量评测补 knowledge_eval（每个进程只尝试一次；只更新该列）
+    # 存量评测补 knowledge_eval（每个进程只尝试一次；只更新该列）。
+    # 口径版本不符（stats_version 落后）的也重算，保证统计口径升级后
+    # 存量数据自动刷新。
     global _knowledge_eval_backfill_attempted
-    need_ke = [eid for eid in eids
-               if eid in out and not (out[eid].get("knowledge_eval") or {})]
+    from ..lifecycle.knowledge_eval import STATS_VERSION as _KE_STATS_VERSION
+
+    def _ke_stale(s: dict) -> bool:
+        ke = s.get("knowledge_eval") or {}
+        return not ke or ke.get("stats_version") != _KE_STATS_VERSION
+
+    need_ke = [eid for eid in eids if eid in out and _ke_stale(out[eid])]
     if need_ke and not _knowledge_eval_backfill_attempted:
         _knowledge_eval_backfill_attempted = True
         try:
@@ -261,6 +268,7 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
     字段不动，只补当时数据算出的新段；已有该字段（新评测/已补写）跳过。
     """
     from ..lifecycle.knowledge_eval import (
+        STATS_VERSION,
         build_knowledge_eval_stats,
         generate_knowledge_eval_narrative,
     )
@@ -275,6 +283,7 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
             if not isinstance(rc, list) or not rc:
                 return None
             stats = build_knowledge_eval_stats(rc)
+            stats["stats_version"] = STATS_VERSION
             stats["narrative"] = generate_knowledge_eval_narrative(
                 stats, eid)
             return eid, stats
@@ -283,15 +292,20 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
             return None
 
     def _patch_lifecycle_file(eid: str, stats: dict) -> None:
-        """历史 lifecycle 报告补写 knowledge_eval 段（幂等，不覆盖）。"""
+        """历史 lifecycle 报告补写 knowledge_eval 段（幂等；口径版本
+        落后时重写该段，其余冻结字段不动）。"""
         path = os.path.join(REPORTS_DIR, f"{eid}_lifecycle.json")
         if not os.path.isfile(path):
             return
         try:
             with open(path, "r", encoding="utf-8") as f:
                 report = json.load(f)
-            if not isinstance(report, dict) or \
-                    report.get("knowledge_eval") is not None:
+            if not isinstance(report, dict):
+                return
+            existing = report.get("knowledge_eval")
+            if existing is not None and \
+                    isinstance(existing, dict) and \
+                    existing.get("stats_version") == stats.get("stats_version"):
                 return
             report["knowledge_eval"] = stats
             tmp = f"{path}.{os.getpid()}.tmp"
@@ -311,6 +325,7 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
             at: {k: v for k, v in u.items() if k != "details"}
             for at, u in (stats.get("agents") or {}).items()}
         summary = {
+            "stats_version": STATS_VERSION,
             "coverage": stats.get("coverage") or {},
             "agents": agents,
             "overall": stats.get("overall") or {},

@@ -137,12 +137,14 @@ def _build_annotation_stats(case_details: dict) -> dict:
 def _ke_summary(knowledge_eval: dict | None) -> dict:
     """知识记忆评价落库版：剥离 ②③明细（明细留在 lifecycle 报告文件），
     看板聚合只需要 agent 级数字与叙述。"""
+    from ..lifecycle.knowledge_eval import STATS_VERSION
     ke = knowledge_eval or {}
     agents = {
         at: {k: v for k, v in u.items() if k != "details"}
         for at, u in (ke.get("agents") or {}).items()
     }
     return {
+        "stats_version": STATS_VERSION,
         "coverage": ke.get("coverage") or {},
         "agents": agents,
         "overall": ke.get("overall") or {},
@@ -1675,6 +1677,7 @@ class Orchestrator:
         LLM 失败时叙述为空、程序数字保留。
         """
         from ..lifecycle.knowledge_eval import (
+            STATS_VERSION,
             build_knowledge_eval_stats,
             generate_knowledge_eval_narrative,
         )
@@ -1682,6 +1685,7 @@ class Orchestrator:
             root_cause_results,
             annotation_skipped_count=annotation_skipped_count,
         )
+        stats["stats_version"] = STATS_VERSION
         stats["narrative"] = generate_knowledge_eval_narrative(
             stats, evaluation_id)
         log("ORCH", f"知识记忆评价: {len(stats.get('agents') or {})} 个 agent, "
