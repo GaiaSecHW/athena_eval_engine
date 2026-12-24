@@ -847,6 +847,10 @@ def get_dashboard_overview():
         rows = []
         for r in (agg_agent_by_mode.get(mode) or []):
             agent = r.get("agent")
+            # 漏洞验证 agent（webvuln_verify/cvuln_verify）是后端验证链路
+            # 的一环，不是被测评的产出方，不在误报/修复明细中展示。
+            if agent in ("webvuln_verify", "cvuln_verify"):
+                continue
             total = int(r.get("issues") or 0)
             fixed = (int(r.get("passed") or 0)
                      + int(r.get("no_regression") or 0)
