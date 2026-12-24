@@ -631,7 +631,8 @@ def _platform_stats_by_agent() -> dict[str, dict]:
 
     恒等式：人工确认问题数 = 确认漏洞 + 确认非误报 + 确认误报
     （未确认的上报不计入）。
-    数据源：project_task_summary（平台源）+ his_task_summary（HIS 源）。
+    数据源：project_task_summary（平台源，与报表页/平台任务详情同一
+    口径）；HIS 源不合入，保证两页数字一致。
     """
     def _do(cur):
         out: dict[str, dict] = {}
@@ -651,14 +652,6 @@ def _platform_stats_by_agent() -> dict[str, dict]:
             "FROM project_task_summary "
             "WHERE agent_type IS NOT NULL AND agent_type != '' "
             "GROUP BY agent_type")
-        for row in cur.fetchall():
-            _add(*row)
-        cur.execute(
-            "SELECT task_type, SUM(confirmed_vulnerable), "
-            "SUM(confirmed_not_vulnerable), SUM(confirmed_fp) "
-            "FROM his_task_summary "
-            "WHERE task_type IS NOT NULL AND task_type != '' "
-            "GROUP BY task_type")
         for row in cur.fetchall():
             _add(*row)
         for a in out.values():
@@ -1032,8 +1025,10 @@ def get_dashboard_overview():
                 "pending": int(r.get("pending") or 0),
                 "fix_rate": (fixed / total) if total > 0 else None,
             }
-        agents = list(platform_stats.keys())
-        agents += [a for a in issue_map if a not in platform_stats]
+        # 核心四 agent 必显示（无数据用 0），其余按实际数据并集
+        agents = ["turing", "argo", "secmate", "dataflow"]
+        agents += [a for a in platform_stats if a not in agents]
+        agents += [a for a in issue_map if a not in agents]
         rows = []
         for at in agents:
             st = platform_stats.get(at) or {}
@@ -1067,9 +1062,10 @@ def get_dashboard_overview():
                 "pending": int(iv.get("pending") or 0),
                 "fix_rate": (fixed / total) if total > 0 else None,
             }
-            # 两段都无数据的 agent（人工确认 0 且无问题单）不展示——
-            # 过滤测试/未知键（如 sdr_master、xxxxxx）。
-            if row["confirmed_total"] == 0 and row["issues"] == 0:
+            # 两段都无数据的非核心 agent 不展示——过滤测试/未知键
+            # （如 sdr_master、xxxxxx）；核心四 agent 始终显示（0 值）。
+            if (row["confirmed_total"] == 0 and row["issues"] == 0
+                    and at not in ("turing", "argo", "secmate", "dataflow")):
                 continue
             rows.append(row)
         rows.sort(key=lambda x: (-x["confirmed_total"], -x["issues"]))

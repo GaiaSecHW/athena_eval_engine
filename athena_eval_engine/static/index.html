@@ -387,7 +387,7 @@ function renderAgentDetail(detail, mode){
     +'</thead><tbody>'+rows
     +'<tr class="total-row"><td>合计</td><td class="num">'+sT+'</td><td class="num">'+sV+'</td><td class="num">'+sN+'</td><td class="num">'+sF+'</td><td class="num">'+totFpr+'</td><td class="num">'+totPost+'</td><td class="num">'+sI+'</td><td class="num">'+sP+'</td><td class="num">'+sNoR+'</td><td class="num">'+sU+'</td><td class="num">'+sW+'</td><td class="num">'+totFr+'</td></tr>'
     +'</tbody></table>'
-    +'<div style="font-size:12px;color:var(--sub);margin-top:8px">左段平台口径（仅人工确认，未确认的上报不计）：人工确认问题数 = 确认漏洞 + 确认非误报 + 确认误报；误报率 = 确认误报/(确认漏洞+确认误报)；修复后误报率 =（确认误报-已修复)/(确认漏洞+确认误报-已修复)，已修复 = 未修复的补集：右段回归通过 + 无回归关单。右段 DTS 问题单口径：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复（invalid/not_issue 不计，按 agent_type 拆分一单可计入多个 agent）；修复率 =（回归通过+无回归关单）/问题单数（无法归因与待修复计入未修复）。agent 归并：Turing 含 AI4Web Deep/Fast/Third、AI4Apk、AI4Red、AI4App Deep/Fast；Argo 含 Argo Flash；Dataflow 含 KG-Source 扫描；SecMate 含 SecMate Scan。</div>'
+    +'<div style="font-size:12px;color:var(--sub);margin-top:8px">左段平台口径（仅人工确认、仅平台源漏洞中心同步、不含 HIS 源，与报表页同口径；未确认的上报不计）：人工确认问题数 = 确认漏洞 + 确认非误报 + 确认误报；误报率 = 确认误报/(确认漏洞+确认误报)；修复后误报率 =（确认误报-已修复)/(确认漏洞+确认误报-已修复)，已修复 = 未修复的补集：右段回归通过 + 无回归关单。右段 DTS 问题单口径：问题单数 = 回归通过 + 无回归关单 + 无法归因 + 待修复（invalid/not_issue 不计，按 agent_type 拆分一单可计入多个 agent）；修复率 =（回归通过+无回归关单）/问题单数（无法归因与待修复计入未修复）。agent 归并：Turing 含 AI4Web Deep/Fast/Third、AI4Apk、AI4Red、AI4App Deep/Fast；Argo 含 Argo Flash；Dataflow 含 KG-Source 扫描；SecMate 含 SecMate Scan。</div>'
     +'</div>';
 }
 
