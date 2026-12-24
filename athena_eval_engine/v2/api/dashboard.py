@@ -250,11 +250,15 @@ _knowledge_eval_backfill_attempted = False
 
 
 def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
-    """从 ROOT_CAUSE 调试文件回填存量评测的知识记忆评价（无明细版）。
+    """从 ROOT_CAUSE 调试文件回填存量评测的知识记忆评价。
 
     存量评测的 FINALIZE 早于本功能上线，evaluation_summary 没有
     knowledge_eval 列值；RCA 结果在 _debug_root_cause.json 里，
     重建统计后回写（叙述走指纹缓存，与 pipeline 生成同输出）。
+
+    同时补写任务报告文件：{eid}_lifecycle.json 缺 knowledge_eval 字段时
+    追加写入（全量含②③明细）——数据源是同次评测的 RCA 产物，原有冻结
+    字段不动，只补当时数据算出的新段；已有该字段（新评测/已补写）跳过。
     """
     from ..lifecycle.knowledge_eval import (
         build_knowledge_eval_stats,
@@ -278,6 +282,25 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
             log("DASHBOARD", f"读取 ROOT_CAUSE 调试文件失败 {eid}: {e}")
             return None
 
+    def _patch_lifecycle_file(eid: str, stats: dict) -> None:
+        """历史 lifecycle 报告补写 knowledge_eval 段（幂等，不覆盖）。"""
+        path = os.path.join(REPORTS_DIR, f"{eid}_lifecycle.json")
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                report = json.load(f)
+            if not isinstance(report, dict) or \
+                    report.get("knowledge_eval") is not None:
+                return
+            report["knowledge_eval"] = stats
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(report, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception as e:
+            log("DASHBOARD", f"补写 lifecycle 报告失败 {eid}（不阻断）: {e}")
+
     rows = []
     for item in _parallel_map(_read_one, eids):
         if not item:
@@ -295,6 +318,19 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
         }
         out[eid]["knowledge_eval"] = summary
         rows.append((json.dumps(summary, ensure_ascii=False), eid))
+        # 任务报告文件补写（全量含明细）
+        _patch_lifecycle_file(eid, stats)
+    # 覆盖率日志：无法重建的评测显式列出（安静缺失 → 可见缺失）
+    backfilled = {r[1] for r in rows}
+    no_source = [eid for eid in eids if eid not in backfilled]
+    if no_source:
+        log("DASHBOARD",
+            f"knowledge_eval 回填覆盖 {len(backfilled)}/{len(eids)}；"
+            f"无法重建 {len(no_source)} 个（无 _debug_root_cause.json 或"
+            f"无可分析结果，不进看板聚合）: "
+            f"{', '.join(no_source[:10])}"
+            f"{'…' if len(no_source) > 10 else ''}")
+
     if not rows:
         return
 
