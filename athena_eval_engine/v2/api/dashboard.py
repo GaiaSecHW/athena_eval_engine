@@ -261,7 +261,8 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
 
     存量评测的 FINALIZE 早于本功能上线，evaluation_summary 没有
     knowledge_eval 列值；RCA 结果在 _debug_root_cause.json 里，
-    重建统计后回写（叙述走指纹缓存，与 pipeline 生成同输出）。
+    重建统计后回写（纯程序统计，秒级；逐评测 ④ 叙述由
+    /report/lifecycle 打开时懒生成，不在请求路径串行跑 LLM）。
 
     同时补写任务报告文件：{eid}_lifecycle.json 缺 knowledge_eval 字段时
     追加写入（全量含②③明细）——数据源是同次评测的 RCA 产物，原有冻结
@@ -270,7 +271,6 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
     from ..lifecycle.knowledge_eval import (
         STATS_VERSION,
         build_knowledge_eval_stats,
-        generate_knowledge_eval_narrative,
     )
 
     def _read_one(eid: str):
@@ -284,8 +284,10 @@ def _backfill_knowledge_eval(eids: list[str], out: dict[str, dict]) -> None:
                 return None
             stats = build_knowledge_eval_stats(rc)
             stats["stats_version"] = STATS_VERSION
-            stats["narrative"] = generate_knowledge_eval_narrative(
-                stats, eid)
+            # 逐评测 ④ 叙述不在此生成（避免在请求路径里串行跑 N 次
+            # LLM，192 个评测要小时级）：任务报告打开时由
+            # /report/lifecycle 懒生成并补写文件（指纹缓存）。
+            stats["narrative"] = {"task_conclusion": "", "agent_lines": {}}
             return eid, stats
         except Exception as e:
             log("DASHBOARD", f"读取 ROOT_CAUSE 调试文件失败 {eid}: {e}")

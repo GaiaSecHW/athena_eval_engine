@@ -17,6 +17,7 @@ import re
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from ..infra.log_util import log
 from ..infra.progress import get_progress as _get_progress
 
 router = APIRouter(prefix="/api/v2/evaluations", tags=["evaluations"])
@@ -166,9 +167,39 @@ def get_base_report(evaluation_id: str):
 
 @router.get("/{evaluation_id}/report/lifecycle")
 def get_lifecycle_report(evaluation_id: str):
-    """返回 {eid}_lifecycle.json 报告段。"""
+    """返回 {eid}_lifecycle.json 报告段。
+
+    存量回填的知识记忆评价若还没有 ④ 叙述（回填只做程序统计，
+    避免在请求路径里串行跑 N 次 LLM），此处懒生成一次（输入指纹
+    缓存，同数字同输出）并补写回报告文件——数字永远即时，叙述
+    首次打开时生成。
+    """
     _validate_eval_id(evaluation_id)
-    return _read_report_segment(evaluation_id, "lifecycle")
+    report = _read_report_segment(evaluation_id, "lifecycle")
+    ke = report.get("knowledge_eval") if isinstance(report, dict) else None
+    if not (isinstance(ke, dict) and ke.get("agents")):
+        return report
+    narr = ke.get("narrative") or {}
+    if narr.get("task_conclusion"):
+        return report
+    try:
+        from ..lifecycle.knowledge_eval import (
+            generate_knowledge_eval_narrative)
+        ke["narrative"] = generate_knowledge_eval_narrative(
+            ke, evaluation_id)
+    except Exception as e:
+        log("ROUTES", f"知识记忆评价叙述懒生成失败 {evaluation_id}: {e}")
+        return report
+    # 补写回报告文件（原子替换；叙述是可选段，失败不阻断）
+    path = os.path.join(REPORTS_DIR, f"{evaluation_id}_lifecycle.json")
+    try:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception as e:
+        log("ROUTES", f"叙述补写报告文件失败 {evaluation_id}: {e}")
+    return report
 
 
 @router.get("/{evaluation_id}/report/status")
