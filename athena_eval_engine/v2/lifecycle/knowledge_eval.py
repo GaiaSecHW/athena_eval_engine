@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+from collections import Counter
 
 from ..infra import llm as llm_mod
 from ..infra.log_util import log
@@ -39,12 +40,14 @@ from ..infra.log_util import log
 # ── 常量 ──────────────────────────────────────────────
 
 #: 评价缓存版本（prompt/结构变更时递增，旧缓存自动失效）
-_KE_CACHE_VERSION = 1
+#: v2：叙述从"数字复述"改为"改进方向 + 每类别一个真实案例佐证"
+_KE_CACHE_VERSION = 2
 
 #: 统计口径版本（v2：去查/用上等分子只在 l1_need=true 的单元内计数，
 #: 修复"不需要知识但主动查了"的单元把去查率顶到 >100% 的问题；
+#: v3：新增每桶代表案例 + 高频查询（叙述改进方向的原料）；
 #: 落库/回填带此版本，版本不符自动重算）
-STATS_VERSION = 2
+STATS_VERSION = 3
 
 #: 桶定义：③掉链子的分桶 → 责任方说明（展示用）
 BUCKET_LABELS = {
@@ -58,16 +61,21 @@ BUCKET_LABELS = {
 
 _NARRATIVE_PROMPT = """你是 Athena 测评平台的知识记忆使用评价撰写者。
 
-下面是一次漏洞挖掘评测中，各 agent 使用知识库/记忆的真实统计数据（程序
-统计，不可修改）。你的任务是写评价文字：任务级结论 + 每个 agent 一句话
-评价。
+下面是各 agent 使用知识库/记忆的真实统计数据、每类掉链子的高频查询与
+代表案例（程序统计与真实记录，不可修改）。你的任务是写**改进方向**，
+不是复述数字。
 
-硬约束：
-- 必须引用给出的数字（比率、条数），不得编造或改写任何数字。
-- 只能基于给出的桶对比下判断，不得引入外部假设。
-- 逐任务措辞必须不同：数字和桶分布不同，结论的侧重点就不同。
-- 禁止通用套话（如"总体良好，仍有提升空间"这类放之四海皆准的句子）。
-- 每条评价 1-3 句，直说问题在哪、该修什么。
+输出要求：
+- agent_lines 每个 agent 1-3 句：现状一句话（只引用支撑判断的关键
+  数字）+ 最优先的 1-2 个改进方向。
+- 每个改进方向必须点名责任方和具体动作，从这些里选：
+  · 修 agent 知识检索触发（prompt/逻辑）——对应"该查没查"
+  · 知识库补充 XX 内容——必须点名缺失主题（用高频查询原文）
+  · 清理知识库误导条目——必须点名被误导的查询
+  · 修查询生成 / 修 agent 引用习惯 / 核实知识呈现效果
+- 方向尽量用一个真实代表案例佐证（case + 查询原文），不得编造。
+- 禁止罗列全部桶计数；禁止"总体良好、仍有提升空间"这类套话。
+- task_conclusion 2-4 句：跨 agent 按影响面排出最优先的改进方向。
 - 只返回 JSON。
 
 输入数据：
@@ -75,8 +83,8 @@ _NARRATIVE_PROMPT = """你是 Athena 测评平台的知识记忆使用评价撰�
 
 输出 JSON schema：
 {
-  "task_conclusion": "2-4 句任务级结论，数字嵌在句子里",
-  "agent_lines": {"<agent_type>": "1-2 句该 agent 的评价"}
+  "task_conclusion": "...",
+  "agent_lines": {"<agent_type>": "..."}
 }
 """
 
@@ -276,6 +284,36 @@ def build_knowledge_eval_stats(
     agents = {at: u for at, u in agents.items()
               if (u["need"] or u["visited"] or u["used"])}
 
+    # 每桶代表案例 + 高频查询（叙述"改进方向"的原料：让 LLM 能点名
+    # 知识库缺什么内容、被什么查询误导，并给一个可核对的案例）。
+    # 代表案例 = 该桶最高频查询的一条明细（case + 查询原文 + 返回）。
+    for u in agents.values():
+        examples: dict[str, dict] = {}
+        top_queries: dict[str, list] = {}
+        for bk, items in (u.get("details") or {}).items():
+            if not items:
+                continue
+            freq: Counter = Counter(
+                str(it.get("query") or "").strip()
+                for it in items if str(it.get("query") or "").strip())
+            if not freq:
+                continue
+            best_q, best_n = freq.most_common(1)[0]
+            for it in items:
+                if str(it.get("query") or "").strip() == best_q:
+                    examples[bk] = {
+                        "case_id": it.get("case_id"),
+                        "query": best_q,
+                        "returned": it.get("returned", ""),
+                        "session_id": it.get("session_id", ""),
+                        "count": best_n,
+                    }
+                    break
+            top_queries[bk] = [
+                {"query": q, "count": n} for q, n in freq.most_common(3)]
+        u["examples"] = examples
+        u["top_queries"] = top_queries
+
     # 比率 + overall
     for u in agents.values():
         u["visited_rate"] = _rate(u["visited"], u["need"])
@@ -330,6 +368,7 @@ def merge_knowledge_eval_stats(stats_list: list[dict]) -> dict:
                 "helped": 0, "misled": 0, "neutral": 0,
                 "not_used": 0, "not_initiated": 0,
                 "buckets": {k: 0 for k in BUCKET_LABELS},
+                "examples": {}, "top_queries": {},
             })
             for k in ("units", "need", "visited", "used", "helped",
                       "misled", "neutral", "not_used", "not_initiated"):
@@ -337,6 +376,25 @@ def merge_knowledge_eval_stats(stats_list: list[dict]) -> dict:
             for k in BUCKET_LABELS:
                 tgt["buckets"][k] += int(
                     (u.get("buckets") or {}).get(k) or 0)
+            # 桶代表案例：取计数更高者（跨评测保留最有代表性的一个）
+            ex_old = tgt.setdefault("examples", {})
+            for bk, ex in (u.get("examples") or {}).items():
+                old = ex_old.get(bk)
+                if not old or int(ex.get("count") or 0) > \
+                        int(old.get("count") or 0):
+                    ex_old[bk] = ex
+            # 高频查询：同查询原文累加计数后重排 top3
+            tq_old = tgt.setdefault("top_queries", {})
+            for bk, tops in (u.get("top_queries") or {}).items():
+                merged = {t.get("query"): int(t.get("count") or 0)
+                          for t in tq_old.get(bk, [])}
+                for t in tops:
+                    q = t.get("query")
+                    merged[q] = merged.get(q, 0) + int(t.get("count") or 0)
+                tq_old[bk] = [
+                    {"query": q, "count": n}
+                    for q, n in sorted(merged.items(),
+                                       key=lambda x: -x[1])[:3]]
     for u in agents.values():
         u["visited_rate"] = _rate(u["visited"], u["need"])
         u["used_rate"] = _rate(u["used"], u["need"])
@@ -359,7 +417,7 @@ def _narrative_fingerprint(stats: dict) -> str:
     """输入指纹：只含程序数字（叙述输入），同数字 → 同缓存。"""
     payload = {at: {k: u.get(k) for k in (
         "units", "need", "visited", "used", "helped", "misled", "neutral",
-        "not_used", "not_initiated", "buckets")}
+        "not_used", "not_initiated", "buckets", "examples", "top_queries")}
         for at, u in (stats.get("agents") or {}).items()}
     payload["_overall"] = {
         k: (stats.get("overall") or {}).get(k)
@@ -398,27 +456,54 @@ def _cache_save(fingerprint: str, data: dict) -> None:
         log("KNOWLEDGE_EVAL", f"叙述缓存写入失败（不阻断）: {e}")
 
 
+#: 叙述输入用的桶标签（掉链子桶 + 帮忙/误导两个"用上"桶）
+_NARRATIVE_BUCKET_LABELS = {
+    **BUCKET_LABELS,
+    "helped": "帮忙（取回且推动结论）",
+    "misled": "被误导 → 清知识库脏数据",
+}
+
+
 def _narrative_input(stats: dict) -> str:
-    """喂给 LLM 的输入：程序数字 + 桶对比（不含明细原文，防超长）。"""
+    """喂给 LLM 的输入：程序数字 + 责任方分桶 + 高频查询 + 代表案例。"""
     lines = []
     o = stats.get("overall") or {}
     lines.append(
         f"整体：需要查 {o.get('need', 0)} 个 case 单元，去查 "
-        f"{o.get('visited', 0)}，用上 {o.get('used', 0)}（帮忙 "
-        f"{o.get('helped', 0)} + 误导 {o.get('misled', 0)} + 未推动 "
-        f"{o.get('neutral', 0)}），查了没用 {o.get('not_used', 0)}，"
-        f"没去查 {o.get('not_initiated', 0)}；"
-        f"去查率 {o.get('visited_rate')}，用上率 {o.get('used_rate')}")
+        f"{o.get('visited', 0)}（去查率 {o.get('visited_rate')}），"
+        f"用上 {o.get('used', 0)}（用上率 {o.get('used_rate')}；"
+        f"帮忙 {o.get('helped', 0)} / 误导 {o.get('misled', 0)} / "
+        f"未推动 {o.get('neutral', 0)}），查了没用 {o.get('not_used', 0)}，"
+        f"没去查 {o.get('not_initiated', 0)}")
     for at, u in (stats.get("agents") or {}).items():
         b = u.get("buckets") or {}
         lines.append(
-            f"agent {at}：需要查 {u.get('need', 0)} 个 case 单元，去查 "
-            f"{u.get('visited', 0)}，用上 {u.get('used', 0)}（帮忙 "
-            f"{u.get('helped', 0)} + 误导 {u.get('misled', 0)} + "
-            f"未推动 {u.get('neutral', 0)}）；"
-            f"掉链子断点条数 A={b.get('A', 0)} C={b.get('C', 0)} "
-            f"D={b.get('D', 0)} E={b.get('E', 0)} F={b.get('F', 0)} "
-            f"G={b.get('G', 0)}（桶计数为断点条数，可多于 case 数）")
+            f"agent {at}：需要查 {u.get('need', 0)}，去查 "
+            f"{u.get('visited', 0)}，用上 {u.get('used', 0)}"
+            f"（帮忙 {u.get('helped', 0)} / 误导 {u.get('misled', 0)} / "
+            f"未推动 {u.get('neutral', 0)}），查了没用 "
+            f"{u.get('not_used', 0)}，没去查 {u.get('not_initiated', 0)}")
+        parts = [f"{label}（{b.get(code, 0)} 条断点）"
+                 for code, label in BUCKET_LABELS.items() if b.get(code, 0)]
+        if parts:
+            lines.append("  掉链子（含责任方）：" + "；".join(parts))
+        for bk, tops in (u.get("top_queries") or {}).items():
+            if not tops:
+                continue
+            label = _NARRATIVE_BUCKET_LABELS.get(bk, bk)
+            qs = "、".join(
+                f"「{t.get('query')}」{t.get('count')} 次"
+                for t in tops[:3])
+            lines.append(f"  {label}·高频查询：{qs}")
+        for bk, ex in (u.get("examples") or {}).items():
+            if not ex:
+                continue
+            label = _NARRATIVE_BUCKET_LABELS.get(bk, bk)
+            ret = str(ex.get("returned") or "").strip()
+            lines.append(
+                f"  {label}·代表案例：case {ex.get('case_id')} 查询"
+                f"「{ex.get('query')}」"
+                + (f" 返回「{ret}」" if ret else "（无返回）"))
     return "\n".join(lines)
 
 
