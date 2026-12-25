@@ -977,9 +977,16 @@ def get_dts_stats(
         )
         by_cause = {row[0]: row[1] for row in cur.fetchall()}
 
-        # 按 case_type（FP/FN）分组
+        # 按 case_type（FP/FN）分组——口径与 total 一致：失效（invalid）
+        # 不占问题数量；否则「误报问题单数」会大于「问题单总数」
+        # （子集大于全集）。显式按状态筛选时按筛选口径统计。
+        if (status or "").strip():
+            ct_where = where_clause
+        else:
+            ct_where = (where_clause + " AND " if where_clause
+                        else " WHERE ") + "d.status != 'invalid'"
         cur.execute(
-            f"SELECT d.case_type, COUNT(*) FROM{_FROM_JOIN}{where_clause}"
+            f"SELECT d.case_type, COUNT(*) FROM{_FROM_JOIN}{ct_where}"
             f" GROUP BY d.case_type",
             params,
         )
