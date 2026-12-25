@@ -109,6 +109,16 @@ async function renderHome(){
   var overall=dash.overall||{};
   var rtOverall=overall.runtime||{};
   var devOverall=overall.dev||{};
+  // 运行态 KPI 用平台人工确认口径（与 Agent 明细表左段/报表页同数）；
+  // 旧后端无 platform_* 字段时回退评测口径
+  var rtFpr=(rtOverall.platform_fpr!=null)?rtOverall.platform_fpr:rtOverall.total_fpr;
+  var rtFprSub=(rtOverall.platform_denom!=null)
+    ?('误报 '+(rtOverall.platform_fp||0)+'/'+rtOverall.platform_denom+'（人工确认口径）')
+    :kpiSub(rtOverall.fp,(rtOverall.tp||0)+(rtOverall.fp||0),'误报');
+  var rtPostFpr=(rtOverall.platform_post_fpr!=null)?rtOverall.platform_post_fpr:rtOverall.post_fpr;
+  var rtPostSub=(rtOverall.platform_post_denom!=null)
+    ?('误报 '+(rtOverall.platform_post_fp||0)+'/'+rtOverall.platform_post_denom+' · 已修复 '+(rtOverall.platform_post_eliminated||0))
+    :postRateSub(rtOverall,'fp');
   var rtAgent=(dash.agent_detail||{}).runtime||[];
   var devAgent=(dash.agent_detail||{}).dev||[];
   var bpMatrix=dash.breakpoint_matrix||{};
@@ -136,8 +146,8 @@ async function renderHome(){
     +renderKPICard('漏报',((dtsStats.by_case_type||{}).FN||0),'○','linear-gradient(135deg,#d97706,#f59e0b)')
     +'</div>'
     +'<div class="kpi-grid kpi-6">'
-    +renderKPICard('运行态·测评项目误报率',fmtPct(rtOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)',kpiSub(rtOverall.fp,(rtOverall.tp||0)+(rtOverall.fp||0),'误报'))
-    +renderKPICard('运行态·修复后误报率',fmtPct(rtOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',postRateSub(rtOverall,'fp'))
+    +renderKPICard('运行态·人工确认误报率',fmtPct(rtFpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)',rtFprSub)
+    +renderKPICard('运行态·修复后误报率',fmtPct(rtPostFpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',rtPostSub)
     +renderKPICard('开发态·测评项目误报率',fmtPct(devOverall.total_fpr),'⚠','linear-gradient(135deg,#dc2626,#ef4444)',kpiSub(devOverall.fp,(devOverall.tp||0)+(devOverall.fp||0),'误报'))
     +renderKPICard('开发态·测评项目漏报率',fmtPct(devOverall.total_fnr),'○','linear-gradient(135deg,#d97706,#f59e0b)',kpiSub(devOverall.fn,(devOverall.tp||0)+(devOverall.fn||0),'漏报'))
     +renderKPICard('开发态·修复后误报率',fmtPct(devOverall.post_fpr),'✓','linear-gradient(135deg,#16a34a,#22c55e)',postRateSub(devOverall,'fp'))

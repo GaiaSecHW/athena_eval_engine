@@ -1071,6 +1071,32 @@ def get_dashboard_overview():
         rows.sort(key=lambda x: (-x["confirmed_total"], -x["issues"]))
         agent_detail_by_mode[mode] = rows
 
+    # 运行态 KPI 卡统一为平台人工确认口径（与 Agent 明细表左段/报表页
+    # 同数）：误报率 = 确认误报/(确认漏洞+确认误报)；修复后误报率在该
+    # 口径上扣减已修复（回归通过+无回归关单，不含无法归因）。
+    # 旧「评测上报口径」（FP/(TP+FP)，分母只是进评测的 case）与表内
+    # 数字口径不同，易被误读为算错，故不再作为运行态 KPI。
+    # 开发态基线无平台人工确认（漏洞中心/V-Bench），保持评测口径。
+    p_cv = sum(int(s.get("confirmed_vulnerable") or 0)
+               for s in platform_stats.values())
+    p_cfp = sum(int(s.get("confirmed_fp") or 0)
+                for s in platform_stats.values())
+    p_denom = p_cv + p_cfp
+    p_e_fix = sum(int(r.get("post_eliminated") or 0)
+                  for r in agent_detail_by_mode.get("runtime", []))
+    _rt = overall_by_mode["runtime"]
+    _rt["platform_vulnerable"] = p_cv
+    _rt["platform_fp"] = p_cfp
+    _rt["platform_denom"] = p_denom
+    _rt["platform_fpr"] = (round(p_cfp / p_denom, 4)
+                           if p_denom > 0 else None)
+    _rt["platform_post_denom"] = p_denom - p_e_fix
+    _rt["platform_post_fp"] = p_cfp - p_e_fix
+    _rt["platform_post_eliminated"] = p_e_fix
+    _rt["platform_post_fpr"] = (
+        round((p_cfp - p_e_fix) / (p_denom - p_e_fix), 4)
+        if (p_denom - p_e_fix) > 0 and p_cfp >= p_e_fix else None)
+
     now_cst = datetime.now(timezone(timedelta(hours=8)))
     try:
         eval_counts = _eval_status_counts()
