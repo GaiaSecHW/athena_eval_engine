@@ -80,9 +80,26 @@ def _now_utc() -> datetime:
 _public_url_cache: tuple[float, str] | None = None
 _PUBLIC_URL_CACHE_SECONDS = 60.0
 
+# 区域 → 对外域名：报告链接域名按区域自动适配，不依赖人工配置。
+# 环境名支持中文（绿区环境/黄区环境）与英文（green/yellow）。
+_ENV_PUBLIC_URL_MAP = (
+    (("绿", "green"), "http://chimera-g.icsl.huawei.com/eval"),
+    (("黄", "yellow"), "http://chimera-y.icsl.huawei.com/eval"),
+)
+
+
+def _public_url_for_env(env_name: str) -> str:
+    v = str(env_name or "").strip().lower()
+    for keys, url in _ENV_PUBLIC_URL_MAP:
+        if any(k in v for k in keys):
+            return url
+    return ""
+
 
 def get_public_url() -> str:
-    """对外访问地址：system_config.notify_public_url → EVAL_PUBLIC_URL。"""
+    """对外访问地址：按环境名自动推导（绿区→chimera-g / 黄区→chimera-y）
+    → system_config.notify_public_url（环境名无法识别时的兜底）→
+    EVAL_PUBLIC_URL。"""
     global _public_url_cache
     now = time.monotonic()
     if (_public_url_cache
@@ -92,10 +109,18 @@ def get_public_url() -> str:
     def _do(cur):
         cur.execute(
             "SELECT config_value FROM system_config "
+            "WHERE config_key='notify_env_name'")
+        erow = cur.fetchone()
+        cur.execute(
+            "SELECT config_value FROM system_config "
             "WHERE config_key='notify_public_url'")
-        row = cur.fetchone()
-        return (row[0] or "") if row else ""
-    value = (_db_query(_do) or EVAL_PUBLIC_URL).rstrip("/")
+        prow = cur.fetchone()
+        return (((erow[0] or "") if erow else ""),
+                ((prow[0] or "") if prow else ""))
+    env_name, explicit = _db_query(_do) or ("", "")
+    env_name = env_name or EVAL_ENV_NAME
+    value = (_public_url_for_env(env_name)
+             or explicit or EVAL_PUBLIC_URL).rstrip("/")
     _public_url_cache = (now, value)
     return value
 

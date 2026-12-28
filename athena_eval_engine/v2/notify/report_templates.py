@@ -293,7 +293,7 @@ def render_daily_text(since: datetime, until: datetime, public_url: str,
             parts.append(f"新增失效 {invalid} 条")
         lines.append("⚠️ 今日异常：" + " · ".join(parts))
 
-    lines.append(f"🔗 {public_url}/dts")
+    lines.append(f"🔗 {public_url}/reports")
     return "\n".join(lines)
 
 
@@ -352,7 +352,7 @@ def render_weekly_text(since: datetime, until: datetime, public_url: str,
         lines.append(f"👥 当前未关闭问题单：{dist}")
 
     lines += _focus_task_lines(until)
-    lines.append(f"🔗 {public_url}/dts")
+    lines.append(f"🔗 {public_url}/reports")
     return "\n".join(lines)
 
 
@@ -456,7 +456,7 @@ def render_monthly_text(since: datetime, until: datetime, public_url: str,
     if suggestions:
         lines.append("💡 建议：" + "；".join(suggestions))
 
-    lines.append(f"🔗 {public_url}/dts")
+    lines.append(f"🔗 {public_url}/reports")
     return "\n".join(lines)
 
 
