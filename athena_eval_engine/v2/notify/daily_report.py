@@ -427,13 +427,17 @@ def _leader_window_stats(since: datetime, until: datetime) -> dict:
             "closed_cum_by_status": {},  # 累计已关闭（同口径，不分窗口）
         }
         try:
-            # 回归验证总量：join dts_issue 取 agent（仅总量统计）
+            # 回归验证按「问题单最终结论」统计，不数原始提交记录：
+            # 同一单多次提交/先失败后通过只按最终结论计一次；
+            # 结论落定时间 = COALESCE(closed_at, updated_at)
+            # （passed 用关闭时间；failed 未关闭用最后结论更新时间）。
             cur.execute(
-                "SELECT i.agent_type, r.status, COUNT(*) "
-                "FROM dts_regression_result r "
-                "JOIN dts_issue i ON r.dts_id = i.dts_id "
-                "WHERE r.submitted_at >= %s AND r.submitted_at <= %s "
-                "GROUP BY i.agent_type, r.status",
+                "SELECT agent_type, status, COUNT(*) "
+                "FROM dts_issue "
+                "WHERE status IN ('passed', 'failed') "
+                "AND COALESCE(closed_at, updated_at) >= %s "
+                "AND COALESCE(closed_at, updated_at) <= %s "
+                "GROUP BY agent_type, status",
                 (since, until))
             for _at, st_, n in cur.fetchall():
                 n = int(n or 0)
