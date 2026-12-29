@@ -95,6 +95,9 @@ class RegressionVerifyRequest(BaseModel):
     is_vulnerable 三态：true=漏洞、false=非漏洞、null=人工审核
     （回归方 verdict 为 MANUAL_REVIEW，未出漏洞/非漏洞结论，不参与
     回归通过/不通过判定，等人工审视后再定）。
+    verdict：可选，回归方原始 verdict（如 CONFIRMED / FALSE_POSITIVE /
+    MANUAL_REVIEW）。仅用于"上报原始结论"展示——MANUAL_REVIEW 时
+    is_vulnerable=false 走非漏洞流程，但界面显示"人工审视"。
     """
     task_id: str
     dts_id: str = ""
@@ -102,6 +105,7 @@ class RegressionVerifyRequest(BaseModel):
     vuln_title: str = ""
     vuln_description: str = ""
     is_vulnerable: bool | None
+    verdict: str = ""
 
 
 # k8s 内网域名后缀：.<namespace>.svc.<cluster-domain>
@@ -609,6 +613,7 @@ def _apply_verification(issue: dict, req: "RegressionVerifyRequest",
             "vuln_title": req.vuln_title,
             "vuln_description": req.vuln_description,
             "is_vulnerable": req.is_vulnerable,
+            "verdict": req.verdict or "",
             "result": replay_result,
             "message": message,
             "caller_service": caller_service or "unknown",
@@ -655,6 +660,7 @@ def _apply_verification(issue: dict, req: "RegressionVerifyRequest",
             "vuln_title": req.vuln_title,
             "vuln_description": req.vuln_description,
             "is_vulnerable": None,
+            "verdict": req.verdict or "",
             "result": replay_result,
             "message": message,
             "caller_service": caller_service or "unknown",
@@ -722,6 +728,7 @@ def _apply_verification(issue: dict, req: "RegressionVerifyRequest",
         "vuln_title": req.vuln_title,
         "vuln_description": req.vuln_description,
         "is_vulnerable": req.is_vulnerable,
+        "verdict": req.verdict or "",
         "result": replay_result,
         "message": message,
         "caller_service": caller_service or "unknown",

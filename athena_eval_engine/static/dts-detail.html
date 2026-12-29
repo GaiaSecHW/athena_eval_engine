@@ -832,7 +832,7 @@ async function renderDtsDetailPage(dtsId){
           html+='<div style="margin-top:12px;font-size:14px">';
           html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归漏洞标题：</span>'+dtsTextView(rd.vuln_title,'回归漏洞标题',80)+'</div>';
           html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归漏洞描述：</span>'+dtsTextView(rd.vuln_description,'回归漏洞描述',120)+'</div>';
-          if(rd.is_vulnerable!==undefined){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">上报原始结论：</span><b style="color:'+(rd.is_vulnerable===null?'var(--amber)':(rd.is_vulnerable?'var(--red)':'var(--green)'))+'">'+(rd.is_vulnerable===null?'人工审视':(rd.is_vulnerable?'漏洞':'非漏洞'))+'</b></div>';}
+          if(rd.is_vulnerable!==undefined){var _rv=String(rd.verdict||'').toUpperCase()==='MANUAL_REVIEW';html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">上报原始结论：</span><b style="color:'+(_rv||rd.is_vulnerable===null?'var(--amber)':(rd.is_vulnerable?'var(--red)':'var(--green)'))+'">'+(_rv||rd.is_vulnerable===null?'人工审视':(rd.is_vulnerable?'漏洞':'非漏洞'))+'</b></div>';}
           if(rd.caller_service){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归方：</span><b style="font-family:monospace;font-size:12px">'+esc(rd.caller_service)+'</b></div>';}
           if(rd.message){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">结论：</span>'+esc(rd.message)+'</div>';}
           html+='</div>';
@@ -879,8 +879,9 @@ async function renderDtsDetailPage(dtsId){
         var hTitle=rd.vuln_title||h.vuln_title||'';
         var hDesc=rd.vuln_description||'';
         var rawVuln=(rd.is_vulnerable!==undefined&&rd.is_vulnerable!==null)?rd.is_vulnerable:h.is_vulnerable;
-        var rawLabel=(rawVuln===undefined)?'-':(rawVuln===null?'人工审视':(rawVuln?'漏洞':'非漏洞'));
-        var rawColor=(rawVuln===undefined)?'var(--gray)':(rawVuln===null?'var(--amber)':(rawVuln?'var(--red)':'var(--green)'));
+        var rawManual=String(rd.verdict||'').toUpperCase()==='MANUAL_REVIEW'||rawVuln===null;
+        var rawLabel=(rawVuln===undefined&&!rawManual)?'-':(rawManual?'人工审视':(rawVuln?'漏洞':'非漏洞'));
+        var rawColor=(rawVuln===undefined&&!rawManual)?'var(--gray)':(rawManual?'var(--amber)':(rawVuln?'var(--red)':'var(--green)'));
         html+='<tr style="border-top:1px solid var(--p2)">'
           +'<td style="padding:6px 8px;white-space:nowrap">'+ts+'</td>'
           +'<td style="padding:6px 8px;max-width:260px">'+dtsTextView(hTitle,'回归漏洞标题',50)+'</td>'
