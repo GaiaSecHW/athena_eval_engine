@@ -811,7 +811,7 @@ def update_dts_issues_by_case_id(case_id: str, updates: dict) -> list[str]:
 
 
 def insert_regression_result(dts_id: str, task_id: str, case_id: str,
-                             match_method: str, is_vulnerable: bool,
+                             match_method: str, is_vulnerable: bool | None,
                              replay_result: str, status: str, message: str,
                              vuln_title: str, replay_data: str) -> bool:
     """记录一次回归验证结果。
@@ -821,6 +821,8 @@ def insert_regression_result(dts_id: str, task_id: str, case_id: str,
 
     Args:
         match_method: 问题单的匹配方式——``dts_id`` / ``case_id`` / ``llm``。
+        is_vulnerable: ``True``=漏洞、``False``=非漏洞、``None``=人工审核
+            （回归方 verdict 为 MANUAL_REVIEW，未出漏洞/非漏洞结论）。
 
     Returns:
         新记录的 id；写入异常时返回 None（已记录日志，不抛出）。
@@ -833,7 +835,7 @@ def insert_regression_result(dts_id: str, task_id: str, case_id: str,
     )
     params = (
         dts_id, task_id, case_id, (match_method or "")[:16],
-        1 if is_vulnerable else 0,
+        None if is_vulnerable is None else (1 if is_vulnerable else 0),
         replay_result, status, (message or "")[:512], (vuln_title or "")[:512],
         replay_data,
     )
@@ -904,7 +906,7 @@ def list_regression_results(dts_id: str) -> list[dict]:
             "task_id": r[1],
             "case_id": r[2],
             "match_method": r[3],
-            "is_vulnerable": bool(r[4]),
+            "is_vulnerable": None if r[4] is None else bool(r[4]),
             "replay_result": r[5],
             "status": r[6],
             "message": r[7],

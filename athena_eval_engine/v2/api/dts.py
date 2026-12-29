@@ -91,13 +91,17 @@ class RegressionVerifyRequest(BaseModel):
     输入原始数据的任务 ID，以及问题单 ID（dts_id）或 case_id 之一定位问题单，
     以及对应漏洞的描述、标题和是否漏洞判定，判断该问题单对应的误报是否已消除。
     dts_id 与 case_id 二选一即可，同时填写时优先 dts_id。
+
+    is_vulnerable 三态：true=漏洞、false=非漏洞、null=人工审核
+    （回归方 verdict 为 MANUAL_REVIEW，未出漏洞/非漏洞结论，不参与
+    回归通过/不通过判定，等人工审视后再定）。
     """
     task_id: str
     dts_id: str = ""
     case_id: str = ""
     vuln_title: str = ""
     vuln_description: str = ""
-    is_vulnerable: bool
+    is_vulnerable: bool | None
 
 
 # k8s 内网域名后缀：.<namespace>.svc.<cluster-domain>
@@ -635,6 +639,53 @@ def _apply_verification(issue: dict, req: "RegressionVerifyRequest",
             "issue": get_dts_issue(dts_id) or issue,
         }
 
+    # 人工审核（is_vulnerable=null）：回归方 verdict 为 MANUAL_REVIEW，
+    # 未出漏洞/非漏洞结论。一致性校验已通过（same=True），但结论未定，
+    # 不写回问题单状态、不参与回归结论计算，只留一条 manual_review
+    # 回归记录，等人工审视后再定。
+    if req.is_vulnerable is None:
+        import json as _json
+        replay_result = "pending_manual_review"
+        message = "回归方判定为人工审核（未出漏洞/非漏洞结论），待人工审视"
+        replay_payload = {
+            "task_id": req.task_id,
+            "case_id": case_id,
+            "vuln_title": req.vuln_title,
+            "vuln_description": req.vuln_description,
+            "is_vulnerable": None,
+            "result": replay_result,
+            "message": message,
+            "caller_service": caller_service or "unknown",
+            "same_vulnerability": True,
+        }
+        replay_data = _json.dumps(replay_payload, ensure_ascii=False)
+        if result_id is not None:
+            update_regression_result(
+                result_id, replay_result, "manual_review", message, replay_data)
+        else:
+            insert_regression_result(
+                dts_id, req.task_id, case_id, match_method, None,
+                replay_result, "manual_review", message, req.vuln_title,
+                replay_data)
+        log("DTS_API",
+            f"regression_verify: 人工审核（MANUAL_REVIEW），待人工审视 "
+            f"dts_id={dts_id} task_id={req.task_id}")
+        return {
+            "dts_id": dts_id,
+            "updated_dts_ids": [],
+            "case_id": case_id,
+            "task_id": req.task_id,
+            "vuln_title": req.vuln_title,
+            "vuln_description": req.vuln_description,
+            "is_vulnerable": None,
+            "result": replay_result,
+            "status": "manual_review",
+            "message": message,
+            "match_method": match_method,
+            "same_vulnerability": True,
+            "issue": get_dts_issue(dts_id) or issue,
+        }
+
     # 误报与漏报的「已消除」方向相反：
     #   FP：agent 不再上报（is_vulnerable=False）→ 误报已消除
     #   FN：agent 现在上报（is_vulnerable=True）→ 漏报已消除
@@ -845,6 +896,10 @@ def regression_verify(req: RegressionVerifyRequest, request: Request):
       is_vulnerable=true 表示漏洞仍然存在 → failed
     - 漏报（FN）：is_vulnerable=true 表示漏洞已上报（漏报已消除）→ passed；
       is_vulnerable=false 表示漏洞仍未被上报 → failed
+    - 人工审核：is_vulnerable=null 表示回归方 verdict 为 MANUAL_REVIEW、
+      未出漏洞/非漏洞结论 → status=manual_review、result=
+      pending_manual_review，不写回问题单状态、不参与回归结论计算，
+      待人工审视后再定
 
     同一漏洞校验：只要请求带 vuln_title/vuln_description，就先判断提交的
     漏洞与问题单是否为同一个；不是同一漏洞（或无法判定）直接拒绝，

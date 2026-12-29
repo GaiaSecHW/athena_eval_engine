@@ -832,7 +832,7 @@ async function renderDtsDetailPage(dtsId){
           html+='<div style="margin-top:12px;font-size:14px">';
           html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归漏洞标题：</span>'+dtsTextView(rd.vuln_title,'回归漏洞标题',80)+'</div>';
           html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归漏洞描述：</span>'+dtsTextView(rd.vuln_description,'回归漏洞描述',120)+'</div>';
-          if(rd.is_vulnerable!==undefined){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">上报原始结论：</span><b style="color:'+(rd.is_vulnerable?'var(--red)':'var(--green)')+'">'+(rd.is_vulnerable?'漏洞':'非漏洞')+'</b></div>';}
+          if(rd.is_vulnerable!==undefined){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">上报原始结论：</span><b style="color:'+(rd.is_vulnerable===null?'var(--amber)':(rd.is_vulnerable?'var(--red)':'var(--green)'))+'">'+(rd.is_vulnerable===null?'人工审视':(rd.is_vulnerable?'漏洞':'非漏洞'))+'</b></div>';}
           if(rd.caller_service){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">回归方：</span><b style="font-family:monospace;font-size:12px">'+esc(rd.caller_service)+'</b></div>';}
           if(rd.message){html+='<div style="margin-bottom:6px"><span style="color:var(--gray)">结论：</span>'+esc(rd.message)+'</div>';}
           html+='</div>';
@@ -862,13 +862,15 @@ async function renderDtsDetailPage(dtsId){
         var ongoing=(h.replay_result==='still_vulnerable'||h.replay_result==='still_missed');
         var notSame=(h.replay_result==='not_same_vulnerability');
         var unknownSame=(h.replay_result==='same_vulnerability_unknown');
-        var color=ok?'var(--green)':(ongoing?'var(--red)':((err||notSame||unknownSame)?'var(--amber)':'var(--gray)'));
+        var manualRev=(h.replay_result==='pending_manual_review');
+        var color=ok?'var(--green)':(ongoing?'var(--red)':((err||notSame||unknownSame||manualRev)?'var(--amber)':'var(--gray)'));
         var label=h.replay_result==='false_positive_resolved'?'误报已消除'
           :h.replay_result==='false_negative_resolved'?'漏报已消除'
           :h.replay_result==='still_vulnerable'?'漏洞仍存在'
           :h.replay_result==='still_missed'?'漏洞仍未被上报'
           :notSame?'不是同一漏洞（已拒绝）'
           :unknownSame?'无法判定是否同一漏洞（已拒绝）'
+          :manualRev?'人工审视中'
           :(pend?'判定中':(err?'判定失败':'-'));
         var mm=h.match_method==='llm'?'LLM 匹配':(h.match_method||'-');
         var ts=fmtDate(h.submitted_at);
@@ -877,8 +879,8 @@ async function renderDtsDetailPage(dtsId){
         var hTitle=rd.vuln_title||h.vuln_title||'';
         var hDesc=rd.vuln_description||'';
         var rawVuln=(rd.is_vulnerable!==undefined&&rd.is_vulnerable!==null)?rd.is_vulnerable:h.is_vulnerable;
-        var rawLabel=(rawVuln===undefined||rawVuln===null)?'-':(rawVuln?'漏洞':'非漏洞');
-        var rawColor=(rawVuln===undefined||rawVuln===null)?'var(--gray)':(rawVuln?'var(--red)':'var(--green)');
+        var rawLabel=(rawVuln===undefined)?'-':(rawVuln===null?'人工审视':(rawVuln?'漏洞':'非漏洞'));
+        var rawColor=(rawVuln===undefined)?'var(--gray)':(rawVuln===null?'var(--amber)':(rawVuln?'var(--red)':'var(--green)'));
         html+='<tr style="border-top:1px solid var(--p2)">'
           +'<td style="padding:6px 8px;white-space:nowrap">'+ts+'</td>'
           +'<td style="padding:6px 8px;max-width:260px">'+dtsTextView(hTitle,'回归漏洞标题',50)+'</td>'
@@ -887,7 +889,7 @@ async function renderDtsDetailPage(dtsId){
           +'<td style="padding:6px 8px">'+mm+'</td>'
           +'<td style="padding:6px 8px"><span style="color:'+rawColor+';font-weight:600">'+rawLabel+'</span></td>'
           +'<td style="padding:6px 8px"><span style="color:'+color+';font-weight:600">'+label+'</span></td>'
-          +'<td style="padding:6px 8px">'+(h.status==='rejected'?'已拒绝':String(h.status||''))+'</td>'
+          +'<td style="padding:6px 8px">'+(h.status==='rejected'?'已拒绝':(h.status==='manual_review'?'人工审视':String(h.status||'')) )+'</td>'
           +'<td style="padding:6px 8px">'+esc(h.message||'')+'</td>'
           +'</tr>';
       });

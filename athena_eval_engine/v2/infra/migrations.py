@@ -1098,6 +1098,15 @@ MIGRATIONS = [
             "ADD COLUMN knowledge_eval JSON NULL AFTER annotation_stats",
         ],
     },
+    {
+        "id": "068_dts_regression_is_vulnerable_nullable",
+        "desc": "dts_regression_result.is_vulnerable 改为允许 NULL——"
+                "三态口径：1=漏洞、0=非漏洞、NULL=人工审核（MANUAL_REVIEW）",
+        "sql": [
+            "ALTER TABLE dts_regression_result "
+            "MODIFY COLUMN is_vulnerable TINYINT(1) NULL",
+        ],
+    },
 ]
 
 # 幂等错误关键词：这些错误表示 SQL 已应用过，可安全跳过
