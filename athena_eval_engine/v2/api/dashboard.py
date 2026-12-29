@@ -367,11 +367,12 @@ def _aggregate_knowledge_eval(summaries: dict[str, dict]) -> dict:
 
     口径：每个 (project, task) 取最新评测的冻结结果（与人工确认分析
     同一去重规则），跨任务按 agent 合并数字——无时间窗口。
-    叙述由 LLM 基于聚合数字生成、输入指纹缓存（同数字同输出）。
+    叙述缓存优先（同数字同输出）；未命中时后台预生成，请求路径
+    不同步等 LLM（曾因排队在 ROOT_CAUSE 压缩调用后超时）。
     """
     from ..lifecycle.knowledge_eval import (
         merge_knowledge_eval_stats,
-        generate_knowledge_eval_narrative,
+        get_narrative_cached_or_background,
     )
     latest: dict[tuple[str, str], dict] = {}
     for eid, s in summaries.items():
@@ -388,11 +389,7 @@ def _aggregate_knowledge_eval(summaries: dict[str, dict]) -> dict:
         return {}
 
     merged = merge_knowledge_eval_stats(list(latest.values()))
-    try:
-        merged["narrative"] = generate_knowledge_eval_narrative(merged)
-    except Exception as e:
-        log("DASHBOARD", f"知识记忆评价叙述生成失败（保留数字）: {e}")
-        merged["narrative"] = {"task_conclusion": "", "agent_lines": {}}
+    merged["narrative"] = get_narrative_cached_or_background(merged)
     merged["task_count"] = len(latest)
     return merged
 

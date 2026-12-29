@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 from collections import Counter
 
 from ..infra import llm as llm_mod
@@ -544,3 +545,47 @@ def generate_knowledge_eval_narrative(
 
     _cache_save(fingerprint, narrative)
     return narrative
+
+
+# ── 看板叙述：缓存优先 + 后台预生成 ──────────────────────
+_narrative_bg_lock = threading.Lock()
+_narrative_bg_running = False
+
+
+def get_narrative_cached_or_background(stats: dict) -> dict:
+    """缓存优先的叙述获取（看板请求路径专用，不同步等 LLM）。
+
+    命中指纹缓存 → 直接返回；未命中 → 启动后台线程生成并落缓存，
+    本次返回空叙述（程序数字已在 stats 里，页面先渲染数字）。
+    下一次请求命中缓存拿到叙述。
+
+    看板曾因叙述生成在请求路径里同步排队（排在重评测的 ROOT_CAUSE
+    压缩调用之后，分钟级阻塞到超时），此函数把 LLM 彻底移出请求路径
+    ——数字永远实时，叙述最多滞后一个刷新周期。
+    """
+    global _narrative_bg_running
+    if not (stats.get("agents") or {}):
+        return {"task_conclusion": "", "agent_lines": {}}
+    fingerprint = _narrative_fingerprint(stats)
+    cached = _cache_load(fingerprint)
+    if cached is not None:
+        return cached
+    with _narrative_bg_lock:
+        if not _narrative_bg_running:
+            _narrative_bg_running = True
+            threading.Thread(
+                target=_narrative_bg_worker, args=(dict(stats),),
+                daemon=True, name="ke-narrative-bg").start()
+    return {"task_conclusion": "", "agent_lines": {}}
+
+
+def _narrative_bg_worker(stats: dict) -> None:
+    global _narrative_bg_running
+    try:
+        generate_knowledge_eval_narrative(stats)
+        log("KNOWLEDGE_EVAL", "看板叙述后台预生成完成（下次请求命中缓存）")
+    except Exception as e:
+        log("KNOWLEDGE_EVAL", f"看板叙述后台生成失败: {e}")
+    finally:
+        with _narrative_bg_lock:
+            _narrative_bg_running = False
