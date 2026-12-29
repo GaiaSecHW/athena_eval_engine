@@ -376,7 +376,9 @@ def _match_issue_by_llm(task_id: str, vuln_title: str,
         "只输出 JSON：{\"dts_id\": \"...\"}；无匹配输出 {\"dts_id\": \"\"}"
     )
     if card_a is not None:
-        submitted_text = ("待回归漏洞五要素:\n" + card_a.to_text())
+        submitted_text = (
+            f"待回归漏洞标题: {vuln_title or '（空）'}\n"
+            f"待回归漏洞五要素:\n{card_a.to_text()}")
     else:
         submitted_text = (
             f"待回归漏洞标题: {vuln_title or '（空）'}\n"
