@@ -422,7 +422,16 @@ def _safe_update_dts_issue(dts_id: str, fields: dict) -> bool:
 
 
 def _issue_card(issue: dict):
-    """取问题单对应的五要素卡片：优先继承原 case，缺失再按问题单生成。"""
+    """取问题单对应的五要素卡片：优先继承原 case，缺失再按问题单生成。
+
+    回退材料用**原始报告全文**（analysis_data.description，漏洞的技术
+    描述），而非 breakpoint_desc——后者是误报归因文本（"agent 该查没
+    查/将配置声明当作部署事实"类语言），抽出的根因与提交侧的技术根因
+    无法交集，曾连续误杀同一漏洞的回归（3D6E id=84、7D4B f310）。
+    原始报告缺失时才退回 breakpoint_desc。
+    实体键用 dts_issue_report 与旧 dts_issue（breakpoint_desc 材料）
+    区分：旧绑定自然失效，按原始报告重新生成。
+    """
     try:
         from ..lifecycle.vuln_card import (
             ensure_entity_card, get_entity_card)
@@ -434,12 +443,18 @@ def _issue_card(issue: dict):
         dts_id = str(issue.get("dts_id") or "").strip()
         if not dts_id:
             return None
+        raw = ""
+        try:
+            raw = str(
+                (issue.get("analysis_data") or {}).get("description") or "")
+        except Exception:
+            raw = ""
         record = {
             "vuln_title": issue.get("vuln_title") or "",
-            "description": (issue.get("breakpoint_desc")
-                            or issue.get("root_cause") or ""),
+            "description": raw or (issue.get("breakpoint_desc")
+                                   or issue.get("root_cause") or ""),
         }
-        return ensure_entity_card("dts_issue", dts_id, record)
+        return ensure_entity_card("dts_issue_report", dts_id, record)
     except Exception as e:
         log("DTS_API", f"问题单五要素卡片获取失败: {e}")
         return None
